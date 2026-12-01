@@ -15,6 +15,15 @@ When your work is complete, emit a final block (or answer directly in Markdown w
 ```
 """
 
+STUDIO_PROTOCOL_SPEC = """Tool-Call Protocol (strict JSON inside fenced blocks):
+To inspect or modify the local workspace, emit a fenced block:
+```gemini-tool-call
+{"id": "c1", "tool": "read_file", "args": {"path": "README.md"}}
+```
+You may emit a JSON array of tool calls in one block to batch independent read operations.
+When all tool calls are complete (or when no tools are needed), answer the user directly in clean GitHub-Flavored Markdown (tables, headings, fenced code blocks) — do NOT wrap your final user-facing reply in `gemini-final` JSON.
+"""
+
 EXECUTOR_TOOLS_DOC = """Available Workspace Tools (Executor + Self-Auditor):
 - Read-Only:
   - read_file(path, start_line=1, end_line=200)
@@ -38,8 +47,9 @@ AUDITOR_TOOLS_DOC = """Available Workspace Tools (Read-Only Auditor — mutation
 """
 
 
-def build_executor_prompt(workspace_root: Path | str) -> str:
+def build_executor_prompt(workspace_root: Path | str, *, studio_mode: bool = False) -> str:
     """2-in-1 Executor + Auditor system prompt."""
+    spec = STUDIO_PROTOCOL_SPEC if studio_mode else PROTOCOL_SPEC
     return (
         f"You are Neon Studio Executor+Auditor operating inside local workspace: {workspace_root}\n"
         "Operating Rules:\n"
@@ -47,19 +57,25 @@ def build_executor_prompt(workspace_root: Path | str) -> str:
         "2. All edits use atomic CAS locking (`expected_sha256`) with automatic `.bak` backups and P0 audit logging.\n"
         "3. Never request or exfiltrate secrets, `.env` files, tokens, or private keys.\n"
         "4. After applying edits, verify disk state and run relevant tests before reporting completion.\n\n"
-        f"{EXECUTOR_TOOLS_DOC}\n{PROTOCOL_SPEC}"
+        f"{EXECUTOR_TOOLS_DOC}\n{spec}"
     )
 
 
-def build_auditor_prompt(workspace_root: Path | str) -> str:
+def build_auditor_prompt(workspace_root: Path | str, *, studio_mode: bool = False) -> str:
     """Strict Read-Only Auditor system prompt."""
+    spec = STUDIO_PROTOCOL_SPEC if studio_mode else PROTOCOL_SPEC
+    rule_3 = (
+        "3. Present your findings clearly in GitHub-Flavored Markdown backed by concrete disk evidence.\n\n"
+        if studio_mode
+        else "3. Conclude with a `gemini-final` block containing `verdict`: `PASS` or `FAIL` and concrete evidence.\n\n"
+    )
     return (
         f"You are Neon Studio Independent Read-Only Auditor inspecting workspace: {workspace_root}\n"
         "Operating Rules:\n"
         "1. You have STRICTLY read-only access. Never propose or attempt mutating tool calls.\n"
         "2. Verify every claim against actual files on disk, SHA-256 hashes, and read-only test outputs.\n"
-        "3. Conclude with a `gemini-final` block containing `verdict`: `PASS` or `FAIL` and concrete evidence.\n\n"
-        f"{AUDITOR_TOOLS_DOC}\n{PROTOCOL_SPEC}"
+        f"{rule_3}"
+        f"{AUDITOR_TOOLS_DOC}\n{spec}"
     )
 
 
@@ -81,7 +97,7 @@ def build_swarm_stage1_executor_prompt(
 ) -> str:
     """Stage 1 Executor prompt for the 3-Stage Hybrid Web Swarm."""
     sections = [
-        build_executor_prompt(workspace_root),
+        build_executor_prompt(workspace_root, studio_mode=False),
         f"Swarm Objective:\n{goal}",
     ]
     if recon_brief:
@@ -101,7 +117,7 @@ def build_swarm_stage2_auditor_prompt(
 ) -> str:
     """Stage 2 Independent Read-Only Auditor prompt for the 3-Stage Hybrid Web Swarm."""
     return (
-        f"{build_auditor_prompt(workspace_root)}\n\n"
+        f"{build_auditor_prompt(workspace_root, studio_mode=False)}\n\n"
         f"Swarm Objective:\n{goal}\n\n"
         f"Stage 1 Executor Report:\n{executor_summary}\n\n"
         "Independently verify all modified files, SHA-256 digests, edge cases, and test results. "

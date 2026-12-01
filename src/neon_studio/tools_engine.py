@@ -25,10 +25,13 @@ from neon_studio.policy import (
     check_killswitch,
     classify_shell_command,
     default_state_dir,
+    hidden_subprocess_kwargs,
     redact_secrets,
     resolve_workspace_path,
+    strip_ansi_and_c0,
     utc_now,
 )
+from neon_studio.protocol import payload_sha256
 
 VALID_GO_SCOPES = ("once", "turn_files", "session_files", "session_all")
 RO_TOOLS = frozenset({"read_file", "list_dir", "search_text", "file_sha256"})
@@ -269,6 +272,8 @@ class ToolsEngine:
         self.role = role.lower()
         self.auto_go_ro = auto_go_ro
         self.go_timeout_s = go_timeout_s
+        self._idempotency_lock = threading.Lock()
+        self._idempotency: dict[str, tuple[str, dict[str, Any]]] = {}
 
     def _require_executor(self, tool: str) -> None:
         if self.role in ("auditor", "ro", "readonly"):
@@ -711,11 +716,15 @@ class ToolsEngine:
             text=True,
             encoding="utf-8",
             errors="replace",
+            stdin=subprocess.DEVNULL,
             timeout=max(1, min(int(timeout_s), 300)),
+            **hidden_subprocess_kwargs(),
         )
+        clean_out = strip_ansi_and_c0(proc.stdout or "")
+        clean_err = strip_ansi_and_c0(proc.stderr or "")
         # Fail-closed secret scan BEFORE truncation
-        assert_no_secrets(proc.stdout or "", context="run_shell:stdout")
-        assert_no_secrets(proc.stderr or "", context="run_shell:stderr")
+        assert_no_secrets(clean_out, context="run_shell:stdout")
+        assert_no_secrets(clean_err, context="run_shell:stderr")
 
         if classification == "mutating":
             self.ledger.append_event(
@@ -731,8 +740,8 @@ class ToolsEngine:
             "command": command,
             "classification": classification,
             "returncode": proc.returncode,
-            "stdout": (proc.stdout or "")[:8000],
-            "stderr": (proc.stderr or "")[:4000],
+            "stdout": clean_out[:8000],
+            "stderr": clean_err[:4000],
             "go_id": go_id,
         }
 
@@ -745,9 +754,25 @@ class ToolsEngine:
         session_id: str = "",
         turn_id: str = "",
     ) -> dict[str, Any]:
-        call_id = call.get("id", "unknown")
-        tool = call.get("tool", "")
+        call_id = str(call.get("id") or "unknown")
+        tool = str(call.get("tool") or "")
         args = call.get("args") or {}
+        p_sha = str(call.get("payload_sha256") or payload_sha256({"id": call_id, "tool": tool, "args": args}))
+
+        with self._idempotency_lock:
+            existing = self._idempotency.get(call_id)
+        if existing is not None:
+            prev_sha, prev_resp = existing
+            if prev_sha == p_sha:
+                return {**prev_resp, "idempotent_replay": True}
+            return {
+                "id": call_id,
+                "ok": False,
+                "role": self.role,
+                "tool": tool,
+                "error": f"idempotency_conflict: duplicate tool call id {call_id!r} with differing payload",
+            }
+
         try:
             if tool == "read_file":
                 res = self.read_file(**args)
@@ -769,12 +794,16 @@ class ToolsEngine:
                 res = self.run_shell(session_id=session_id, turn_id=turn_id, **args)
             else:
                 raise ValueError(f"Unknown tool: {tool!r}")
-            return {"id": call_id, "ok": True, "role": self.role, "tool": tool, "result": res}
+            out = {"id": call_id, "ok": True, "role": self.role, "tool": tool, "result": res}
         except Exception as exc:
-            return {
+            out = {
                 "id": call_id,
                 "ok": False,
                 "role": self.role,
                 "tool": tool,
                 "error": redact_secrets(str(exc)),
             }
+
+        with self._idempotency_lock:
+            self._idempotency[call_id] = (p_sha, out)
+        return out

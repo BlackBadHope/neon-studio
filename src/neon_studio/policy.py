@@ -5,6 +5,8 @@ import datetime as _dt
 import json
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -203,7 +205,7 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _ASSIGNMENT_SECRET_RE = re.compile(
     r"(?im)(?<![A-Za-z0-9_])"
     r"(?P<key>(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|db[_-]?password|integrity[_-]?api[_-]?key))"
-    r"\s*(?:=|:)\s*['\"]?(?P<val>[^\s'\"`,;}{]{12,})['\"]?"
+    r"\s*(?:=|:)\s*(?P<q>\\?['\"])?(?P<val>[^\s'\"`,;}{\\]{12,})(?:\\?['\"])?"
 )
 
 _PLACEHOLDER_HINTS = (
@@ -217,6 +219,12 @@ _PLACEHOLDER_HINTS = (
     "fake",
     "xxxx",
     "****",
+    "none",
+    "absent",
+    "disabled",
+    "unconfigured",
+    "unavailable",
+    "not_configured",
     "<",
     "${",
     "env.",
@@ -226,7 +234,7 @@ _PLACEHOLDER_HINTS = (
 _FILENAME_EXTS = (".py", ".js", ".ts", ".json", ".yaml", ".yml", ".md", ".txt", ".sh", ".ps1", ".html", ".css")
 
 
-def _is_false_positive_value(val: str) -> bool:
+def _is_false_positive_value(val: str, *, quoted: bool = False) -> bool:
     low = val.lower().strip()
     if _SHA256_HEX_RE.fullmatch(val):
         return True
@@ -234,8 +242,8 @@ def _is_false_positive_value(val: str) -> bool:
         return True
     if any(h in low for h in _PLACEHOLDER_HINTS):
         return True
-    # Pure snake_case or dotted identifier (e.g. config.api_key_name)
-    if re.fullmatch(r"[a-z_][a-z0-9_.]*", val) and "_" in val:
+    # Unquoted snake_case or dotted identifier (e.g. api_key = config.api_key_name)
+    if not quoted and re.fullmatch(r"[a-z_][a-z0-9_.]*", val) and ("_" in val or "." in val):
         return True
     return False
 
@@ -254,7 +262,7 @@ def find_secrets(text: str) -> list[dict[str, str]]:
     for m in _ASSIGNMENT_SECRET_RE.finditer(text):
         key = m.group("key")
         val = m.group("val")
-        if _is_false_positive_value(val):
+        if _is_false_positive_value(val, quoted=bool(m.group("q"))):
             continue
         hits.append({"kind": f"assignment:{key.lower()}", "preview": f"{key}=***[redacted]"})
     return hits
@@ -278,7 +286,7 @@ def redact_secrets(text: str) -> str:
 
     def _repl(m: re.Match[str]) -> str:
         val = m.group("val")
-        if _is_false_positive_value(val):
+        if _is_false_positive_value(val, quoted=bool(m.group("q"))):
             return m.group(0)
         return f"{m.group('key')}=[REDACTED]"
 
@@ -399,3 +407,32 @@ def classify_shell_command(command: str) -> str:
     if _RO_LEADING_RE.search(cmd):
         return "ro"
     return "mutating"
+
+
+# --------------------------------------------------------------------------- ANSI / Control Stripping & Silent Subprocess
+
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_C0_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def strip_ansi_and_c0(text: str) -> str:
+    """Strip ANSI escape sequences and C0 control chars while preserving tabs and newlines."""
+    if not text:
+        return ""
+    cleaned = _ANSI_OSC_RE.sub("", text)
+    cleaned = _ANSI_CSI_RE.sub("", cleaned)
+    cleaned = cleaned.replace("\x1b", "")
+    return _C0_CTRL_RE.sub("", cleaned)
+
+
+def hidden_subprocess_kwargs() -> dict[str, Any]:
+    """Return Windows subprocess kwargs (STARTUPINFO SW_HIDE + CREATE_NO_WINDOW) to prevent console popups."""
+    if sys.platform != "win32":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return {"startupinfo": si, "creationflags": flags}
+

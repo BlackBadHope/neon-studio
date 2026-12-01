@@ -33,7 +33,11 @@ jobs:
       - name: Run full test suite (including zero-leak audit)
         run: pytest -v
 
-      - name: Verify CLI doctor and ledger commands
+      - name: Verify CLI doctor, ledger, and 1-click installer dry-run
+        shell: bash
         run: |
+          neon-studio --version
           neon-studio --help
           neon-studio verify-ledger
+          sh -n install.sh
+          sh install.sh --dry-run

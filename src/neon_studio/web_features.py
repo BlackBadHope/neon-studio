@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Callable
 
 from neon_studio.policy import utc_now
 
@@ -126,6 +127,14 @@ WEB_TOOL_LABELS: dict[str, dict[str, Any]] = {
 }
 
 SUBMENU_LABELS: tuple[str, ...] = ("More tools", "Other tools", "Другие инструменты", "Інші інструменти")
+UPLOAD_MENU_LABELS: tuple[str, ...] = (
+    "Upload files",
+    "Upload image",
+    "Upload",
+    "Загрузить файлы",
+    "Завантажити файли",
+    "Завантажити зображення",
+)
 SETTINGS_LABELS: tuple[str, ...] = ("Settings", "Settings & help", "Настройки", "Налаштування", "Налаштування й довідка")
 USAGE_MENU_LABELS: tuple[str, ...] = ("Usage limits", "Usage", "Лимиты использования", "Ліміти використання")
 
@@ -304,12 +313,198 @@ def reconstruct_fenced_blocks(txt: str, code_blocks: list[dict[str, Any]]) -> st
         if not code:
             continue
         if lang in ("gemini-tool-call", "gemini-final", "gemini-tool-result"):
-            reconstructed.append(f"````{lang}\n{code}\n````")
+            if code not in txt:
+                reconstructed.append(f"````{lang}\n{code}\n````")
         elif code.startswith(("{", "[")) and code not in txt:
             reconstructed.append(f"````json\n{code}\n````")
     if not reconstructed:
         return txt
     return txt + "\n\n" + "\n\n".join(reconstructed)
+
+
+DOM_CLEAN_RESPONSE_JS = r"""(el) => {
+    const candidates = Array.from(el.querySelectorAll('message-content .markdown, model-response-content .markdown, message-content, model-response-content, .markdown'));
+    const root = candidates.find((c) => !c.closest('model-thoughts, [data-test-id*="thought"], .thoughts-container, .thought-panel')) || el;
+    const clone = root.cloneNode(true);
+    const junkSel = [
+        'model-thoughts',
+        '[data-test-id*="thought"]',
+        '.thoughts-container',
+        '.thought-panel',
+        '.cdk-visually-hidden',
+        '.sr-only',
+        '[aria-hidden="true"]',
+        'message-actions',
+        'response-container-footer',
+        '.response-footer',
+        'mat-icon',
+        'button'
+    ].join(', ');
+    for (const n of Array.from(clone.querySelectorAll(junkSel))) {
+        n.remove();
+    }
+    const genericLangRe = /^(?:фрагмент коду|фрагмент кода|code snippet|код|code|copy|копіювати|копировать)$/i;
+    const fences = [];
+    const putFence = (lang, rawCode) => {
+        let l = (lang || '').trim();
+        if (genericLangRe.test(l)) l = '';
+        l = l.toLowerCase().replace(/[^a-z0-9_+-]/g, '');
+        const code = (rawCode || '').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+        if (!l && (code.trim().startsWith('{') || code.trim().startsWith('['))) {
+            l = 'json';
+        }
+        const f = code.includes('```') ? '````' : '```';
+        const idx = fences.length;
+        fences.push(f + l + '\n' + code + '\n' + f);
+        return '\n\n@@NEONFENCE_' + idx + '@@\n\n';
+    };
+
+    const childrenMd = (parent) => {
+        let s = '';
+        for (const ch of Array.from(parent.childNodes)) {
+            s += toMd(ch);
+        }
+        return s;
+    };
+
+    const toMd = (node) => {
+        if (!node) return '';
+        if (node.nodeType === 3) {
+            return node.nodeValue || '';
+        }
+        if (node.nodeType !== 1) return '';
+        const tag = (node.tagName || '').toLowerCase();
+        if (tag === 'code-block') {
+            const langEl = node.querySelector('.code-block-decoration span, [class*="language"]');
+            const codeEl = node.querySelector('pre code, code, pre');
+            const lang = langEl ? (langEl.textContent || '') : '';
+            const code = codeEl ? (codeEl.textContent || '') : '';
+            return putFence(lang, code);
+        }
+        if (tag === 'pre') {
+            const codeEl = node.querySelector('code') || node;
+            const cls = ((codeEl.className || '') + ' ' + (node.className || ''));
+            const m = cls.match(/language-([A-Za-z0-9_+-]+)/);
+            return putFence(m ? m[1] : '', codeEl.textContent || '');
+        }
+        if (tag === 'br') return '\n';
+        if (tag === 'hr') return '\n\n---\n\n';
+        if (tag === 'code') {
+            const t = (node.textContent || '').replace(/\r?\n/g, ' ').trim();
+            return t ? ('`' + t + '`') : '';
+        }
+        if (tag === 'strong' || tag === 'b') {
+            const inner = childrenMd(node).trim();
+            return inner ? ('**' + inner + '**') : '';
+        }
+        if (/^h[1-6]$/.test(tag)) {
+            const lvl = Math.min(4, parseInt(tag.slice(1), 10) || 2);
+            const inner = childrenMd(node).replace(/\s*\n+\s*/g, ' ').trim();
+            return inner ? ('\n\n' + '#'.repeat(lvl) + ' ' + inner + '\n\n') : '';
+        }
+        if (tag === 'table') {
+            const trs = Array.from(node.querySelectorAll('tr'));
+            if (!trs.length) return childrenMd(node);
+            const matrix = [];
+            let maxCols = 0;
+            for (const tr of trs) {
+                const cells = Array.from(tr.children).filter((c) => {
+                    const ct = (c.tagName || '').toLowerCase();
+                    return ct === 'th' || ct === 'td';
+                });
+                if (!cells.length) continue;
+                const row = cells.map((c) => childrenMd(c).replace(/\s*\n+\s*/g, ' ').replace(/\|/g, '\\|').trim());
+                if (row.length > maxCols) maxCols = row.length;
+                matrix.push(row);
+            }
+            if (!matrix.length || maxCols === 0) return childrenMd(node);
+            const padRow = (r) => {
+                const out = [];
+                for (let k = 0; k < maxCols; k++) out.push(r[k] != null ? r[k] : '');
+                return '| ' + out.join(' | ') + ' |';
+            };
+            const lines = [padRow(matrix[0]), '| ' + Array(maxCols).fill('---').join(' | ') + ' |'];
+            for (let r = 1; r < matrix.length; r++) lines.push(padRow(matrix[r]));
+            return '\n\n' + lines.join('\n') + '\n\n';
+        }
+        if (tag === 'ul' || tag === 'ol') {
+            const items = [];
+            let num = 1;
+            for (const ch of Array.from(node.children)) {
+                if ((ch.tagName || '').toLowerCase() !== 'li') continue;
+                const body = childrenMd(ch).trim().replace(/\n{2,}/g, '\n  ');
+                if (body) {
+                    items.push((tag === 'ol' ? (num++ + '. ') : '- ') + body);
+                }
+            }
+            return items.length ? ('\n\n' + items.join('\n') + '\n\n') : childrenMd(node);
+        }
+        if (tag === 'li') {
+            const body = childrenMd(node).trim();
+            return body ? ('\n- ' + body + '\n') : '';
+        }
+        if (tag === 'blockquote') {
+            const body = childrenMd(node).trim();
+            if (!body) return '';
+            return '\n\n' + body.split('\n').map((l) => '> ' + l).join('\n') + '\n\n';
+        }
+        if (tag === 'p') {
+            const inner = childrenMd(node).trim();
+            return inner ? ('\n\n' + inner + '\n\n') : '';
+        }
+        if (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'header' || tag === 'footer') {
+            const inner = childrenMd(node);
+            return inner.trim() ? ('\n' + inner + '\n') : '';
+        }
+        return childrenMd(node);
+    };
+
+    let txt = toMd(clone).replace(/\r\n/g, '\n');
+    txt = txt.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    txt = txt.replace(/@@NEONFENCE_(\d+)@@/g, (_, idx) => fences[Number(idx)] || '');
+    txt = txt.replace(/^(?:Повідомлення Gemini|Сообщение Gemini|Gemini said)\s*[:\n\s]*/i, '');
+    return txt.trim();
+}"""
+
+
+async def async_attach_files(
+    page: Any,
+    attachments: list[str] | None,
+    *,
+    status_cb: Callable[[str], None] | None = None,
+) -> list[str]:
+    """Attach local uploaded files/screenshots into the Gemini Web composer."""
+    if not attachments:
+        return []
+    valid_paths = [str(Path(p).resolve()) for p in attachments if Path(p).is_file()]
+    if not valid_paths:
+        return []
+    uploaded: list[str] = []
+    try:
+        file_input = page.locator("input[type='file']").first
+        if await file_input.count() > 0:
+            await file_input.set_input_files(valid_paths)
+            uploaded = [Path(p).name for p in valid_paths]
+            await asyncio.sleep(1.2)
+        elif await _open_composer_plus_menu(page):
+            async with page.expect_file_chooser(timeout=5000) as fc_info:
+                picked = await _click_visible_by_labels(page, UPLOAD_MENU_LABELS)
+                if not picked:
+                    raise RuntimeError("Upload menu item not found")
+            chooser = await fc_info.value
+            await chooser.set_files(valid_paths)
+            uploaded = [Path(p).name for p in valid_paths]
+            await asyncio.sleep(1.4)
+        if uploaded and status_cb:
+            status_cb("Attached files: " + ", ".join(uploaded))
+    except Exception as exc:
+        try:
+            await page.keyboard.press("Escape")
+        except Exception:
+            pass
+        if status_cb:
+            status_cb(f"Could not attach file in Web Gemini: {exc}")
+    return uploaded
 
 
 async def _click_visible_by_labels(page: Any, labels: list[str] | tuple[str, ...]) -> str | None:

@@ -94,22 +94,79 @@
     flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px;
   }
   .msg {
-    max-width: 900px; padding: 10px 13px; border-radius: 8px;
+    max-width: 920px; padding: 10px 14px; border-radius: 8px;
     border: 1px solid var(--border); background: var(--surface);
-    white-space: pre-wrap; word-break: break-word; font-family: var(--sans); line-height: 1.5;
+    word-break: break-word; font-family: var(--sans); line-height: 1.55;
   }
-  .msg.user { align-self: flex-end; background: #112233; border-color: rgba(96,165,250,0.35); }
-  .msg.assistant { align-self: flex-start; }
-  .msg.event { align-self: stretch; font-family: var(--mono); font-size: 11px; color: var(--muted); background: #0d121a; }
-  .msg.error { border-color: var(--danger); color: #fca5a5; }
-  .msg-head { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-bottom: 4px; }
+  .msg.user { align-self: flex-end; background: #112233; border-color: rgba(96,165,250,0.35); white-space: pre-wrap; }
+  .msg.assistant { align-self: flex-start; width: min(920px, 100%); }
+  .msg.event { align-self: stretch; font-family: var(--mono); font-size: 11px; color: var(--muted); background: #0d121a; white-space: pre-wrap; }
+  .msg.error { border-color: var(--danger); color: #fca5a5; white-space: pre-wrap; }
+  .msg-head { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-bottom: 5px; display: flex; justify-content: space-between; gap: 8px; }
+  .msg-body p { margin: 0 0 8px 0; }
+  .msg-body p:last-child { margin-bottom: 0; }
+  .msg-body h1, .msg-body h2, .msg-body h3, .msg-body h4 { margin: 10px 0 6px 0; color: #f0f6fc; font-weight: 650; line-height: 1.3; }
+  .msg-body h1 { font-size: 17px; } .msg-body h2 { font-size: 15px; } .msg-body h3 { font-size: 14px; } .msg-body h4 { font-size: 13px; }
+  .msg-body ul, .msg-body ol { margin: 4px 0 8px 20px; padding: 0; }
+  .msg-body li { margin-bottom: 3px; }
+  .msg-body blockquote {
+    margin: 6px 0; padding: 6px 12px; border-left: 3px solid var(--blue);
+    background: rgba(96,165,250,0.08); color: #cbd5e1; border-radius: 0 6px 6px 0;
+  }
+  .msg-body hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
+  .msg-body a { color: var(--blue); text-decoration: none; }
+  .msg-body a:hover { text-decoration: underline; }
+  code.inl {
+    font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 4px;
+    background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.09); color: #93c5fd;
+  }
+  .code-card { margin: 8px 0; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; background: var(--bg); }
+  .code-head {
+    display: flex; justify-content: space-between; align-items: center; padding: 4px 10px;
+    background: var(--surface-2); border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+  .copy-code-btn { padding: 2px 7px; font-size: 10px; border-radius: 4px; }
+  .code-card pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 11.5px; line-height: 1.45; white-space: pre; }
+  .md-tw { margin: 8px 0; overflow-x: auto; border: 1px solid var(--border); border-radius: 7px; }
+  .md-tbl { width: 100%; border-collapse: collapse; font-size: 12px; background: var(--bg); }
+  .md-tbl th, .md-tbl td { padding: 7px 10px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); text-align: left; vertical-align: top; }
+  .md-tbl th:last-child, .md-tbl td:last-child { border-right: 0; }
+  .md-tbl tr:last-child td { border-bottom: 0; }
+  .md-tbl th { background: var(--surface-2); color: var(--emerald); font-family: var(--mono); font-weight: 600; }
+  .md-tbl tbody tr:hover { background: rgba(255,255,255,0.025); }
+
+  .sse-pill {
+    font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 999px;
+    background: var(--emerald-dim); color: var(--emerald); border: 1px solid rgba(16,185,129,0.35);
+  }
+  .sse-pill.warn { background: rgba(245,158,11,0.14); color: var(--amber); border-color: rgba(245,158,11,0.4); }
+  .banner {
+    display: none; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 12.5px;
+  }
+  .banner.show { display: flex; }
+  .banner.onboard { background: linear-gradient(90deg, rgba(16,185,129,0.14), rgba(96,165,250,0.10)); border-bottom-color: rgba(16,185,129,0.4); }
+  .banner.warn { background: rgba(245,158,11,0.12); border-bottom-color: rgba(245,158,11,0.4); color: #fde68a; }
+  .banner.err { background: rgba(239,68,68,0.14); border-bottom-color: rgba(239,68,68,0.45); color: #fca5a5; }
 
   .composer {
-    padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--border);
-    display: flex; gap: 8px; align-items: flex-end;
+    padding: 10px 16px 12px; background: var(--surface); border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px; transition: border-color 0.15s, background 0.15s;
   }
+  .composer.drag-over { border-top-color: var(--emerald); background: rgba(16,185,129,0.08); }
+  .live-activity { font-family: var(--mono); font-size: 11px; color: var(--emerald); min-height: 15px; display: none; }
+  .live-activity.active { display: block; }
+  .attachments-bar { display: none; flex-wrap: wrap; gap: 6px; }
+  .attachments-bar.has-items { display: flex; }
+  .att-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 6px;
+    background: var(--bg); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px;
+  }
+  .att-thumb { width: 22px; height: 22px; object-fit: cover; border-radius: 3px; border: 1px solid var(--border); }
+  .att-rm { padding: 0 5px; font-size: 11px; line-height: 1.3; border-radius: 4px; }
+  .composer-row { display: flex; gap: 8px; align-items: flex-end; }
   .composer textarea {
-    flex: 1; min-height: 44px; max-height: 160px; resize: vertical;
+    flex: 1; min-height: 44px; max-height: 170px; resize: vertical;
     background: var(--bg); font-family: var(--mono); font-size: 12px;
   }
 
@@ -180,9 +237,12 @@
     </div>
   </aside>
 
-  <main class="main">
+  <main class="main" id="main-pane">
     <header class="topbar">
-      <div class="workspace-pill" id="workspace-pill" title="__NEON_WORKSPACE_ROOT__">root: __NEON_WORKSPACE_ROOT__</div>
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+        <div class="workspace-pill" id="workspace-pill" title="__NEON_WORKSPACE_ROOT__">root: __NEON_WORKSPACE_ROOT__</div>
+        <span id="sse-status" class="sse-pill warn">SSE: connecting...</span>
+      </div>
       <div class="controls">
         <select id="sel-role" title="Session Mode">
           <option value="executor">2-in-1 Executor+Auditor</option>
@@ -199,17 +259,49 @@
           <option value="medium">Reasoning: Medium</option>
           <option value="low">Reasoning: Low</option>
         </select>
-        <button id="btn-login-browser" class="blue" title="Open isolated Neon Studio Chromium window to sign in to Google Gemini">Sign in to Gemini</button>
+        <select id="sel-web-tool" title="Native Web Gemini Tool">
+          <option value="none">Web Tool: None</option>
+          <option value="google_search">Google Search</option>
+          <option value="deep_research">Deep Research</option>
+          <option value="canvas">Canvas</option>
+          <option value="image">Create Image</option>
+        </select>
+        <button id="btn-login-browser" class="blue" title="Sign in to Google Gemini in Neon's isolated browser (auto-hides once signed in)">Sign in to Gemini</button>
+        <button id="btn-show-browser" title="Show isolated Gemini browser window (e.g. for CAPTCHA or inspection)">Show Browser</button>
+        <button id="btn-hide-browser" title="Hide isolated Gemini browser into ghost mode">Hide Browser</button>
         <button id="btn-revoke-go" class="danger" title="Instantly revoke all scoped GO grants for this session">Revoke GO</button>
         <button id="btn-cancel-turn" title="Cancel active turn">Stop</button>
       </div>
     </header>
 
+    <div id="onboarding-banner" class="banner onboard">
+      <div>
+        <strong style="color:var(--emerald)">Welcome to Neon Studio!</strong>
+        One-time setup: sign in to Google Gemini inside Neon's isolated profile (<code class="inl">~/.neon-studio/chrome-profile</code>).
+        Your personal browser cookies are untouched, and the window hides automatically once you're in.
+      </div>
+      <div style="display:flex;gap:6px;flex-shrink:0;">
+        <button id="btn-onboarding-signin" class="primary">Sign in to Google Gemini</button>
+        <button id="btn-onboarding-dismiss">Later</button>
+      </div>
+    </div>
+
+    <div id="alert-banner" class="banner warn">
+      <span id="alert-text"></span>
+      <button id="btn-alert-action" style="display:none">Reload Tab</button>
+    </div>
+
     <section id="chat-area" class="chat-area"></section>
 
-    <footer class="composer">
-      <textarea id="prompt-input" placeholder="Ask Gemini 4 Neon to inspect, patch (CAS + GO), or audit your local repo..."></textarea>
-      <button id="btn-send" class="primary">Send</button>
+    <footer id="composer" class="composer">
+      <div id="live-activity" class="live-activity"></div>
+      <div id="attachments-bar" class="attachments-bar"></div>
+      <div class="composer-row">
+        <input id="file-input" type="file" multiple accept="image/*,.txt,.md,.py,.js,.ts,.json,.yaml,.yml,.log,.csv" style="display:none" />
+        <button id="btn-attach" type="button" title="Attach screenshot or file (or press Ctrl+V / Drag &amp; Drop)">+ Attach</button>
+        <textarea id="prompt-input" placeholder="Ask Gemini 4 Neon to inspect, patch (CAS + GO), or audit your repo — Ctrl+V pastes screenshots..."></textarea>
+        <button id="btn-send" class="primary">Send</button>
+      </div>
     </footer>
   </main>
 </div>
@@ -292,31 +384,361 @@
 (() => {
   const CSRF = "__NEON_CSRF_TOKEN__";
   const DEFAULT_ROLE = "__NEON_DEFAULT_ROLE__";
+  const PREFS_KEY = "neon_studio_prefs_v2";
+  const LAST_SID_KEY = "neon_studio_last_sid";
+  const ONBOARD_DISMISSED_KEY = "neon_studio_onboard_dismissed";
+
   let sessions = [];
   let activeSessionId = null;
   let pendingGoQueue = [];
+  let attachments = [];
+  let uploadingCount = 0;
+  let busySessionIds = new Set();
+  let activityBySid = {};
+  let lastEventSeq = -1;
+  let sseInstance = null;
+  let sseReconnectTimer = null;
+  let tokenExpired = false;
 
   const $ = (id) => document.getElementById(id);
+
+  function loadLocalPrefs() {
+    try {
+      const raw = localStorage.getItem(PREFS_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveLocalPrefs() {
+    try {
+      localStorage.setItem(
+        PREFS_KEY,
+        JSON.stringify({
+          role: $("sel-role").value,
+          model: $("sel-model").value,
+          reasoning: $("sel-reasoning").value,
+          web_tool: $("sel-web-tool").value,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtInline(esc) {
+    let s = esc.replace(/`([^`\n]+)`/g, '<code class="inl">$1</code>');
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(https:\/\/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+)/g, (u) => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + "</a>");
+    return s;
+  }
+
+  function splitPipeRow(rowStr) {
+    let s = String(rowStr || "").trim();
+    if (s.startsWith("|")) s = s.slice(1);
+    if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+    const cells = [];
+    let cur = "";
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "|") {
+        cur += "|";
+        i++;
+      } else if (s[i] === "|") {
+        cells.push(cur.trim());
+        cur = "";
+      } else {
+        cur += s[i];
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function isPipeSepRow(s) {
+    const t = String(s || "").trim();
+    if (!t.includes("|") || !t.includes("-")) return false;
+    const cells = splitPipeRow(t);
+    return cells.length >= 1 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+  }
+
+  function renderMarkdown(raw) {
+    let src = String(raw == null ? "" : raw).replace(/\r\n/g, "\n");
+    if ((src.match(/```/g) || []).length % 2 === 1) src += "\n```";
+    const parts = [];
+    const re = /`{3,}([A-Za-z0-9_+-]*)[ \t]*\n([\s\S]*?)`{3,}/g;
+    let idx = 0;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > idx) parts.push({ t: "txt", c: src.slice(idx, m.index) });
+      parts.push({ t: "code", lang: m[1] || "text", c: m[2] });
+      idx = re.lastIndex;
+    }
+    if (idx < src.length) parts.push({ t: "txt", c: src.slice(idx) });
+
+    let out = "";
+    for (const p of parts) {
+      if (p.t === "code") {
+        out +=
+          '<div class="code-card"><div class="code-head"><span>' +
+          escapeHtml(p.lang) +
+          '</span><button type="button" class="copy-code-btn">Copy</button></div><pre><code>' +
+          escapeHtml(p.c.replace(/\n$/, "")) +
+          "</code></pre></div>";
+        continue;
+      }
+      let ul = false;
+      let ol = false;
+      const closeLists = () => {
+        if (ul) { out += "</ul>"; ul = false; }
+        if (ol) { out += "</ol>"; ol = false; }
+      };
+      const lines = p.c.split("\n");
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li].trimEnd();
+        const tr = line.trim();
+        if (!tr) { closeLists(); continue; }
+        if (tr.includes("|") && li + 1 < lines.length && isPipeSepRow(lines[li + 1])) {
+          closeLists();
+          const hdr = splitPipeRow(tr);
+          li += 2;
+          const rows = [];
+          while (li < lines.length && lines[li].trim().includes("|") && !isPipeSepRow(lines[li].trim())) {
+            rows.push(splitPipeRow(lines[li].trim()));
+            li++;
+          }
+          li--;
+          out +=
+            '<div class="md-tw"><table class="md-tbl"><thead><tr>' +
+            hdr.map((c) => "<th>" + fmtInline(escapeHtml(c)) + "</th>").join("") +
+            "</tr></thead><tbody>" +
+            rows
+              .map((r) => "<tr>" + hdr.map((_, ci) => "<td>" + fmtInline(escapeHtml(r[ci] != null ? r[ci] : "")) + "</td>").join("") + "</tr>")
+              .join("") +
+            "</tbody></table></div>";
+          continue;
+        }
+        if (/^-{3,}$/.test(tr)) { closeLists(); out += "<hr/>"; continue; }
+        const hm = tr.match(/^(#{1,4})\s+(.*)$/);
+        if (hm) { closeLists(); out += "<h" + hm[1].length + ">" + fmtInline(escapeHtml(hm[2])) + "</h" + hm[1].length + ">"; continue; }
+        const bq = tr.match(/^>\s?(.*)$/);
+        if (bq) { closeLists(); out += "<blockquote>" + fmtInline(escapeHtml(bq[1])) + "</blockquote>"; continue; }
+        const um = tr.match(/^[-*•]\s+(.*)$/);
+        if (um) {
+          if (ol) { out += "</ol>"; ol = false; }
+          if (!ul) { out += "<ul>"; ul = true; }
+          out += "<li>" + fmtInline(escapeHtml(um[1])) + "</li>";
+          continue;
+        }
+        const om = tr.match(/^\d+\.\s+(.*)$/);
+        if (om) {
+          if (ul) { out += "</ul>"; ul = false; }
+          if (!ol) { out += "<ol>"; ol = true; }
+          out += "<li>" + fmtInline(escapeHtml(om[1])) + "</li>";
+          continue;
+        }
+        closeLists();
+        out += "<p>" + fmtInline(escapeHtml(line)) + "</p>";
+      }
+      closeLists();
+    }
+    return out;
+  }
+
+  function showAlertBanner(text, kind = "warn", actionLabel = "", onAction = null) {
+    const bar = $("alert-banner");
+    if (!bar) return;
+    if (!text) {
+      bar.classList.remove("show");
+      return;
+    }
+    bar.className = "banner show " + kind;
+    $("alert-text").textContent = text;
+    const btn = $("btn-alert-action");
+    if (actionLabel && onAction) {
+      btn.textContent = actionLabel;
+      btn.style.display = "inline-block";
+      btn.onclick = onAction;
+    } else {
+      btn.style.display = "none";
+    }
+  }
+
+  function handleStaleToken() {
+    if (tokenExpired) return;
+    tokenExpired = true;
+    if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+    if (sseInstance) { try { sseInstance.close(); } catch (_) {} sseInstance = null; }
+    const ssePill = $("sse-status");
+    if (ssePill) { ssePill.textContent = "SSE: server restarted"; ssePill.className = "sse-pill warn"; }
+    const draft = ($("prompt-input").value || "").trim();
+    const isActiveBusy = activeSessionId && busySessionIds.has(activeSessionId);
+    if (!isActiveBusy && !draft && !attachments.length && uploadingCount === 0) {
+      setTimeout(() => window.location.reload(), 250);
+      return;
+    }
+    showAlertBanner(
+      "Neon Studio server was restarted (CSRF session token rotated). Click Reload Tab when ready.",
+      "warn",
+      "Reload Tab",
+      () => window.location.reload()
+    );
+  }
 
   async function api(path, opts = {}) {
     const headers = Object.assign({ "X-Neon-CSRF": CSRF }, opts.headers || {});
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
     const resp = await fetch(path, Object.assign({}, opts, { headers }));
-    return resp.json();
+    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (resp.status === 403 && String(data.error || "").toLowerCase().includes("csrf")) {
+      handleStaleToken();
+    }
+    return data;
   }
 
-  function appendChatNode(cls, headText, bodyText) {
+  function appendChatNode(cls, headText, bodyText, attachmentsList = null) {
     const div = document.createElement("div");
     div.className = "msg " + cls;
     const head = document.createElement("div");
     head.className = "msg-head";
     head.textContent = headText;
     const body = document.createElement("div");
-    body.textContent = bodyText;
+    body.className = "msg-body";
+    if (cls === "assistant") {
+      body.innerHTML = renderMarkdown(bodyText);
+    } else {
+      body.textContent = bodyText;
+      if (Array.isArray(attachmentsList) && attachmentsList.length) {
+        const sub = document.createElement("div");
+        sub.style.marginTop = "6px";
+        sub.style.fontSize = "11px";
+        sub.style.fontFamily = "var(--mono)";
+        sub.style.color = "var(--blue)";
+        sub.textContent = "Attached: " + attachmentsList.join(", ");
+        body.appendChild(sub);
+      }
+    }
     div.appendChild(head);
     div.appendChild(body);
     $("chat-area").appendChild(div);
     $("chat-area").scrollTop = $("chat-area").scrollHeight;
+  }
+
+  $("chat-area").addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".copy-code-btn");
+    if (!btn) return;
+    const card = btn.closest(".code-card");
+    const code = card ? card.querySelector("code") : null;
+    if (!code) return;
+    navigator.clipboard.writeText(code.textContent || "").then(() => {
+      const prev = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = prev; }, 1200);
+    }).catch(() => {});
+  });
+
+  function updateLiveActivity() {
+    const bar = $("live-activity");
+    const msg = activeSessionId ? (activityBySid[activeSessionId] || "") : "";
+    const uploadingMsg = uploadingCount > 0 ? `Uploading attachment (${uploadingCount})...` : "";
+    const txt = uploadingMsg || msg;
+    bar.textContent = txt;
+    bar.classList.toggle("active", Boolean(txt));
+    $("btn-send").disabled = uploadingCount > 0;
+  }
+
+  function reconcileBusySessions(newBusyArr) {
+    const wasActiveBusy = activeSessionId && busySessionIds.has(activeSessionId);
+    const nextSet = new Set(Array.isArray(newBusyArr) ? newBusyArr : []);
+    busySessionIds = nextSet;
+    for (const sid of Object.keys(activityBySid)) {
+      if (!nextSet.has(sid)) delete activityBySid[sid];
+    }
+    updateLiveActivity();
+    if (wasActiveBusy && activeSessionId && !nextSet.has(activeSessionId)) {
+      loadSessions().catch(() => {});
+    }
+  }
+
+  function renderAttachments() {
+    const bar = $("attachments-bar");
+    bar.textContent = "";
+    bar.classList.toggle("has-items", attachments.length > 0);
+    attachments.forEach((att, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "att-chip";
+      if (att.previewUrl) {
+        const img = document.createElement("img");
+        img.className = "att-thumb";
+        img.src = att.previewUrl;
+        img.alt = att.filename;
+        chip.appendChild(img);
+      }
+      const lbl = document.createElement("span");
+      lbl.textContent = `${att.filename} (${Math.max(1, Math.round((att.bytes || 0) / 1024))} KB)`;
+      chip.appendChild(lbl);
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "att-rm";
+      rm.textContent = "x";
+      rm.title = "Remove attachment";
+      rm.onclick = () => {
+        attachments.splice(idx, 1);
+        renderAttachments();
+      };
+      chip.appendChild(rm);
+      bar.appendChild(chip);
+    });
+  }
+
+  function readBlobAsDataUrl(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Failed to read file"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function uploadFileBlob(file, customName) {
+    uploadingCount += 1;
+    updateLiveActivity();
+    try {
+      const dataUrl = await readBlobAsDataUrl(file);
+      const commaIdx = dataUrl.indexOf(",");
+      const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      const fname = customName || file.name || "screenshot.png";
+      const res = await api("/api/upload", {
+        method: "POST",
+        body: JSON.stringify({ filename: fname, content_b64: b64 }),
+      });
+      if (!res.ok) throw new Error(res.error || "Upload failed");
+      const isImg = (file.type && file.type.startsWith("image/")) || /\.(png|jpe?g|gif|webp)$/i.test(fname);
+      attachments.push({
+        stored_name: res.stored_name,
+        filename: res.filename,
+        bytes: res.bytes,
+        previewUrl: isImg ? dataUrl : "",
+      });
+      renderAttachments();
+    } finally {
+      uploadingCount = Math.max(0, uploadingCount - 1);
+      updateLiveActivity();
+    }
+  }
+
+  function makeClipFilename(mime) {
+    const ext = mime && mime.includes("jpeg") ? "jpg" : mime && mime.includes("webp") ? "webp" : "png";
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `screenshot-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
   }
 
   function renderSessions() {
@@ -333,7 +755,8 @@
       title.textContent = s.title;
       const sub = document.createElement("div");
       sub.className = "session-sub";
-      sub.textContent = `${s.role} · ${s.model} · ${s.status}`;
+      const stLabel = busySessionIds.has(s.id) ? "running" : s.status;
+      sub.textContent = `${s.role} · ${s.model} · ${stLabel}`;
       meta.appendChild(title);
       meta.appendChild(sub);
       const del = document.createElement("button");
@@ -359,20 +782,39 @@
     $("sel-role").disabled = DEFAULT_ROLE === "auditor";
     $("sel-model").value = s.model;
     $("sel-reasoning").value = s.reasoning;
+    $("sel-web-tool").value = s.web_tool || "none";
     for (const m of s.messages || []) {
-      appendChatNode(m.role === "user" ? "user" : (m.role === "error" ? "error" : "assistant"), `${m.role} · ${m.ts_utc || ""}`, m.content || "");
+      const cls = m.role === "user" ? "user" : m.role === "error" ? "error" : "assistant";
+      appendChatNode(cls, `${m.role} · ${m.ts_utc || ""}`, m.content || "", m.attachments || null);
     }
+    updateLiveActivity();
   }
 
   async function loadSessions() {
     const data = await api("/api/sessions");
     sessions = data.sessions || [];
     if (!sessions.length) {
-      const created = await api("/api/sessions", { method: "POST", body: JSON.stringify({ title: "Tab 1" }) });
+      const prefs = loadLocalPrefs() || {};
+      const created = await api("/api/sessions", {
+        method: "POST",
+        body: JSON.stringify({
+          title: "Tab 1",
+          role: prefs.role,
+          model: prefs.model,
+          reasoning: prefs.reasoning,
+          web_tool: prefs.web_tool || "none",
+        }),
+      });
       if (created.session) sessions = [created.session];
     }
+    let savedSid = null;
+    try { savedSid = localStorage.getItem(LAST_SID_KEY); } catch (_) {}
     if (!activeSessionId || !sessions.some((s) => s.id === activeSessionId)) {
-      activeSessionId = sessions[0] ? sessions[0].id : null;
+      activeSessionId = savedSid && sessions.some((s) => s.id === savedSid) ? savedSid : (sessions[0] ? sessions[0].id : null);
+    }
+    for (const s of sessions) {
+      if (s.status === "running") busySessionIds.add(s.id);
+      else busySessionIds.delete(s.id);
     }
     renderSessions();
     renderActiveSession();
@@ -380,6 +822,7 @@
 
   function selectSession(id) {
     activeSessionId = id;
+    try { localStorage.setItem(LAST_SID_KEY, id); } catch (_) {}
     renderSessions();
     renderActiveSession();
   }
@@ -444,19 +887,127 @@
     }
   }
 
+  function syncOnboardingBanner(state) {
+    if (!state) return;
+    let dismissed = false;
+    try { dismissed = sessionStorage.getItem(ONBOARD_DISMISSED_KEY) === "1"; } catch (_) {}
+    const shouldShow = Boolean(state.signin_required) || (Boolean(state.onboarding_needed) && !dismissed);
+    $("onboarding-banner").classList.toggle("show", shouldShow);
+  }
+
+  async function refreshHealth() {
+    if (tokenExpired) return;
+    try {
+      const h = await api("/api/health");
+      if (h && h.state) {
+        reconcileBusySessions(h.state.busy_sessions);
+        syncOnboardingBanner(h.state);
+      }
+      if (h && h.killswitch && h.killswitch.halted) {
+        showAlertBanner(`Killswitch active: ${h.killswitch.error || "halted"}`, "err");
+      }
+    } catch (_) {}
+  }
+
   function connectSSE() {
-    const es = new EventSource(`/api/events?token=${encodeURIComponent(CSRF)}`);
+    if (tokenExpired) return;
+    if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+    if (sseInstance) { try { sseInstance.close(); } catch (_) {} sseInstance = null; }
+
+    let url = `/api/events?token=${encodeURIComponent(CSRF)}`;
+    if (lastEventSeq >= 0) url += `&last_event_id=${lastEventSeq}`;
+    const es = new EventSource(url);
+    sseInstance = es;
+
+    es.onopen = () => {
+      const pill = $("sse-status");
+      pill.textContent = "SSE: connected";
+      pill.className = "sse-pill";
+    };
+
+    es.onerror = async () => {
+      if (tokenExpired) return;
+      const pill = $("sse-status");
+      pill.textContent = "SSE: reconnecting...";
+      pill.className = "sse-pill warn";
+      try {
+        const r = await fetch("/api/settings", { headers: { "X-Neon-CSRF": CSRF } });
+        if (r.status === 403) {
+          handleStaleToken();
+          return;
+        }
+      } catch (_) {}
+      if (!tokenExpired && es.readyState === EventSource.CLOSED && !sseReconnectTimer) {
+        sseReconnectTimer = setTimeout(() => { sseReconnectTimer = null; connectSSE(); }, 2000);
+      }
+    };
+
+    es.addEventListener("snapshot", (e) => {
+      try {
+        const snap = JSON.parse(e.data);
+        if (snap && snap.state) {
+          reconcileBusySessions(snap.state.busy_sessions);
+          syncOnboardingBanner(snap.state);
+        }
+      } catch (_) {}
+    });
+
     es.onmessage = (e) => {
       try {
+        if (e.lastEventId) {
+          const parsedSeq = parseInt(e.lastEventId, 10);
+          if (!Number.isNaN(parsedSeq) && parsedSeq > lastEventSeq) lastEventSeq = parsedSeq;
+        }
         const evt = JSON.parse(e.data);
+        if (typeof evt.seq === "number" && evt.seq > lastEventSeq) lastEventSeq = evt.seq;
+
         if (evt.type === "go_requested") {
-          pendingGoQueue.push(evt);
+          if (!pendingGoQueue.some((x) => x.go_id === evt.go_id)) pendingGoQueue.push(evt);
           showNextGoModal();
         } else if (evt.type === "usage_updated") {
           renderUsage(evt.usage);
-        } else if (evt.type === "signin_required" || evt.type === "deep_research_running" || evt.type === "model_selected" || evt.type === "tool_call" || evt.type === "tool_result" || evt.type === "swarm_stage" || evt.type === "swarm_completed") {
-          appendChatNode("event", evt.type, evt.message || JSON.stringify(evt));
-        } else if (evt.type === "turn_completed" || evt.type === "turn_error" || evt.type === "session_created" || evt.type === "session_updated") {
+        } else if (evt.type === "signin_completed") {
+          $("onboarding-banner").classList.remove("show");
+          appendChatNode("event", "signin_completed", evt.message || "Signed in to Google Gemini!");
+        } else if (evt.type === "signin_required") {
+          $("onboarding-banner").classList.add("show");
+          appendChatNode("event", "signin_required", evt.message || "Google sign-in required.");
+        } else if (evt.type === "turn_step") {
+          if (evt.session_id) {
+            busySessionIds.add(evt.session_id);
+            activityBySid[evt.session_id] = `Awaiting Web Gemini (${evt.model || "Neon"}, step ${evt.round || 1})...`;
+            renderSessions();
+            updateLiveActivity();
+          }
+        } else if (evt.type === "tool_call") {
+          if (evt.session_id && evt.call) {
+            activityBySid[evt.session_id] = `Running tool: ${evt.call.tool}...`;
+            updateLiveActivity();
+          }
+          if (!evt.session_id || evt.session_id === activeSessionId) {
+            appendChatNode("event", "tool_call", `${evt.call.tool}(${JSON.stringify(evt.call.args || {})})`);
+          }
+        } else if (evt.type === "tool_result") {
+          if (!evt.session_id || evt.session_id === activeSessionId) {
+            const st = evt.result && evt.result.ok ? "OK" : `ERR: ${(evt.result && evt.result.error) || "failed"}`;
+            appendChatNode("event", "tool_result", `${(evt.result && evt.result.tool) || "tool"} -> ${st}`);
+          }
+        } else if (evt.type === "deep_research_running" || evt.type === "model_selected" || evt.type === "browser_recover" || evt.type === "swarm_stage" || evt.type === "swarm_completed" || evt.type === "status") {
+          if (evt.session_id && evt.message) {
+            activityBySid[evt.session_id] = evt.message;
+            updateLiveActivity();
+          }
+          if (!evt.session_id || evt.session_id === activeSessionId) {
+            appendChatNode("event", evt.type, evt.message || JSON.stringify(evt));
+          }
+        } else if (evt.type === "turn_completed" || evt.type === "turn_error" || evt.type === "session_cancelled") {
+          if (evt.session_id) {
+            busySessionIds.delete(evt.session_id);
+            delete activityBySid[evt.session_id];
+            updateLiveActivity();
+          }
+          loadSessions();
+        } else if (evt.type === "session_created" || evt.type === "session_updated" || evt.type === "session_deleted") {
           loadSessions();
         }
       } catch (_) {}
@@ -464,46 +1015,187 @@
   }
 
   $("btn-new-session").onclick = async () => {
-    const r = await api("/api/sessions", { method: "POST", body: JSON.stringify({ title: `Tab ${sessions.length + 1}` }) });
-    if (r.session) activeSessionId = r.session.id;
+    const r = await api("/api/sessions", {
+      method: "POST",
+      body: JSON.stringify({
+        title: `Tab ${sessions.length + 1}`,
+        role: $("sel-role").value,
+        model: $("sel-model").value,
+        reasoning: $("sel-reasoning").value,
+        web_tool: $("sel-web-tool").value,
+      }),
+    });
+    if (r.session) {
+      activeSessionId = r.session.id;
+      try { localStorage.setItem(LAST_SID_KEY, activeSessionId); } catch (_) {}
+    }
     await loadSessions();
   };
 
   async function syncSettings() {
-    if (!activeSessionId) return;
-    await api(`/api/sessions/${encodeURIComponent(activeSessionId)}`, {
-      method: "PATCH",
+    saveLocalPrefs();
+    await api("/api/settings", {
+      method: "POST",
       body: JSON.stringify({
         role: $("sel-role").value,
         model: $("sel-model").value,
         reasoning: $("sel-reasoning").value,
+        session_id: activeSessionId || "",
       }),
     });
+    if (activeSessionId) {
+      await api(`/api/sessions/${encodeURIComponent(activeSessionId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          role: $("sel-role").value,
+          model: $("sel-model").value,
+          reasoning: $("sel-reasoning").value,
+          web_tool: $("sel-web-tool").value,
+        }),
+      });
+    }
   }
   $("sel-role").onchange = syncSettings;
   $("sel-model").onchange = syncSettings;
   $("sel-reasoning").onchange = syncSettings;
+  $("sel-web-tool").onchange = syncSettings;
 
-  $("btn-send").onclick = async () => {
+  async function sendChatMessage() {
+    if (uploadingCount > 0 || !activeSessionId) return;
     const msg = $("prompt-input").value.trim();
-    if (!msg || !activeSessionId) return;
+    if (!msg && !attachments.length) return;
+    const sentAtts = attachments.map((a) => a.stored_name);
+    const sentNames = attachments.map((a) => a.filename);
+    const wt = $("sel-web-tool").value;
+
     $("prompt-input").value = "";
-    appendChatNode("user", "user", msg);
+    attachments = [];
+    renderAttachments();
+
+    const displayMsg = msg || "Inspect the attached image/file.";
+    appendChatNode("user", "user", displayMsg, sentNames);
+    busySessionIds.add(activeSessionId);
+    activityBySid[activeSessionId] = "Sending to Web Gemini...";
+    renderSessions();
+    updateLiveActivity();
+
     const r = await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/chat`, {
       method: "POST",
-      body: JSON.stringify({ message: msg }),
+      body: JSON.stringify({ message: displayMsg, attachments: sentAtts, web_tool: wt }),
     });
-    if (!r.ok) appendChatNode("error", "error", r.error || "Request failed");
-  };
+    if (!r.ok) {
+      busySessionIds.delete(activeSessionId);
+      delete activityBySid[activeSessionId];
+      renderSessions();
+      updateLiveActivity();
+      appendChatNode("error", "error", r.error || "Request failed");
+    }
+  }
+
+  $("btn-send").onclick = sendChatMessage;
+  $("prompt-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (uploadingCount === 0) sendChatMessage();
+    }
+  });
+
+  $("btn-attach").onclick = () => $("file-input").click();
+  $("file-input").addEventListener("change", async (ev) => {
+    const files = Array.from(ev.target.files || []);
+    ev.target.value = "";
+    for (const f of files) {
+      try {
+        await uploadFileBlob(f, f.name);
+      } catch (err) {
+        appendChatNode("error", "upload_error", err.message || "Attachment upload failed");
+      }
+    }
+  });
+
+  document.addEventListener("paste", async (ev) => {
+    const cd = ev.clipboardData || window.clipboardData;
+    if (!cd) return;
+    const imgs = [];
+    if (cd.items && cd.items.length) {
+      for (const it of Array.from(cd.items)) {
+        if (it.kind === "file" && (!it.type || it.type.startsWith("image/"))) {
+          const f = it.getAsFile();
+          if (f) imgs.push(f);
+        }
+      }
+    }
+    if (!imgs.length && cd.files && cd.files.length) {
+      for (const f of Array.from(cd.files)) {
+        if (!f.type || f.type.startsWith("image/")) imgs.push(f);
+      }
+    }
+    if (!imgs.length) return;
+    ev.preventDefault();
+    for (const f of imgs) {
+      try {
+        await uploadFileBlob(f, makeClipFilename(f.type));
+      } catch (err) {
+        appendChatNode("error", "paste_error", err.message || "Clipboard screenshot upload failed");
+      }
+    }
+    $("prompt-input").focus();
+  });
+
+  const mainPane = $("main-pane");
+  const composerEl = $("composer");
+  mainPane.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    composerEl.classList.add("drag-over");
+  });
+  mainPane.addEventListener("dragleave", (ev) => {
+    if (!mainPane.contains(ev.relatedTarget)) composerEl.classList.remove("drag-over");
+  });
+  mainPane.addEventListener("drop", async (ev) => {
+    composerEl.classList.remove("drag-over");
+    const files = Array.from((ev.dataTransfer && ev.dataTransfer.files) || []);
+    if (!files.length) return;
+    ev.preventDefault();
+    for (const f of files) {
+      try {
+        await uploadFileBlob(f, f.name || makeClipFilename(f.type));
+      } catch (err) {
+        appendChatNode("error", "drop_error", err.message || "Dropped file upload failed");
+      }
+    }
+  });
 
   $("btn-cancel-turn").onclick = async () => {
     if (!activeSessionId) return;
     await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/cancel`, { method: "POST", body: "{}" });
   };
 
-  $("btn-login-browser").onclick = async () => {
+  async function triggerGoogleLogin() {
+    activityBySid[activeSessionId || ""] = "Opening isolated Neon Studio browser for Google Gemini sign-in...";
+    updateLiveActivity();
     const r = await api("/api/browser/login", { method: "POST", body: "{}" });
-    appendChatNode("event", "browser_login", r.message || (r.ok ? "Opened isolated Gemini Chromium window." : (r.error || "Failed to open browser")));
+    delete activityBySid[activeSessionId || ""];
+    updateLiveActivity();
+    if (r.ok && r.signin_required === false) {
+      $("onboarding-banner").classList.remove("show");
+    }
+    appendChatNode("event", "browser_login", r.message || (r.ok ? "Opened isolated Gemini browser." : (r.error || "Failed to open browser")));
+  }
+
+  $("btn-login-browser").onclick = triggerGoogleLogin;
+  $("btn-onboarding-signin").onclick = triggerGoogleLogin;
+  $("btn-onboarding-dismiss").onclick = () => {
+    try { sessionStorage.setItem(ONBOARD_DISMISSED_KEY, "1"); } catch (_) {}
+    $("onboarding-banner").classList.remove("show");
+  };
+
+  $("btn-show-browser").onclick = async () => {
+    const r = await api("/api/browser/show", { method: "POST", body: "{}" });
+    appendChatNode("event", "browser_show", r.message || "Isolated browser window shown.");
+  };
+  $("btn-hide-browser").onclick = async () => {
+    await api("/api/browser/hide", { method: "POST", body: "{}" });
+    appendChatNode("event", "browser_hide", "Isolated browser hidden in ghost mode.");
   };
 
   $("btn-revoke-go").onclick = async () => {
@@ -546,12 +1238,14 @@
 
   (async () => {
     await loadSessions();
+    await refreshHealth();
     const u = await api("/api/usage");
     renderUsage(u.usage);
     const pending = await api("/api/go/pending");
     pendingGoQueue = pending.pending || [];
     showNextGoModal();
     connectSSE();
+    setInterval(refreshHealth, 15000);
   })();
 })();
 </script>

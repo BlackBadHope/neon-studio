@@ -1,6 +1,7 @@
 """server.py — Loopback-only (127.0.0.1) HTTP/SSE server with 256-bit CSRF token, strict CSP, and zero external CDN."""
 from __future__ import annotations
 
+import base64
 import json
 import queue
 import secrets
@@ -20,7 +21,7 @@ STRICT_CSP = (
     "script-src 'self' 'unsafe-inline'; "
     "style-src 'self' 'unsafe-inline'; "
     "connect-src 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self' data: blob:; "
     "font-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'; "
@@ -48,6 +49,7 @@ class NeonStudioServer:
         self.csrf_token = secrets.token_hex(32)  # 256-bit per-process CSRF token
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._shutdown_event = threading.Event()
 
     @property
     def port(self) -> int:
@@ -98,7 +100,11 @@ class NeonStudioServer:
                 if origin and origin not in outer._allowed_origins():
                     self._send_json({"ok": False, "error": "Forbidden Origin header"}, HTTPStatus.FORBIDDEN)
                     return False
-                token = (self.headers.get("X-Neon-CSRF") or "").strip()
+                token = (
+                    self.headers.get("X-Neon-CSRF")
+                    or self.headers.get("X-Neon-Studio-Token")
+                    or ""
+                ).strip()
                 if not secrets.compare_digest(token, outer.csrf_token):
                     self._send_json({"ok": False, "error": "Invalid or missing CSRF token"}, HTTPStatus.FORBIDDEN)
                     return False
@@ -124,8 +130,8 @@ class NeonStudioServer:
                 length = int(self.headers.get("Content-Length") or "0")
                 if length <= 0:
                     return {}
-                if length > 2_000_000:
-                    raise ValueError("Request body exceeds 2 MB limit")
+                if length > 18_000_000:
+                    raise ValueError("Request body exceeds 18 MB limit")
                 raw = self.rfile.read(length)
                 data = json.loads(raw.decode("utf-8"))
                 if not isinstance(data, dict):
@@ -169,34 +175,62 @@ class NeonStudioServer:
                             "ledger_ok": chain["ok"],
                             "ledger_count": chain["count"],
                             "killswitch": ks,
+                            "state": outer.worker.get_state(),
                         }
                     )
                     return
 
+                if path == "/api/settings":
+                    self._send_json({"ok": True, "settings": outer.worker.get_settings()})
+                    return
+
                 if path == "/api/events":
-                    token = (qs.get("token") or [""])[0] or (self.headers.get("X-Neon-CSRF") or "")
+                    token = (
+                        (qs.get("token") or [""])[0]
+                        or (self.headers.get("X-Neon-CSRF") or "")
+                        or (self.headers.get("X-Neon-Studio-Token") or "")
+                    )
                     if not secrets.compare_digest(token, outer.csrf_token):
                         self._send_json({"ok": False, "error": "Invalid CSRF token for SSE"}, HTTPStatus.FORBIDDEN)
                         return
+                    last_seq: int | None = None
+                    raw_last = (self.headers.get("Last-Event-ID") or (qs.get("last_event_id") or [""])[0] or "").strip()
+                    if raw_last:
+                        try:
+                            parsed_seq = int(raw_last)
+                            if parsed_seq >= 0:
+                                last_seq = parsed_seq
+                        except ValueError:
+                            last_seq = None
+
                     self.send_response(HTTPStatus.OK)
                     self._send_security_headers()
                     self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                     self.send_header("Connection", "keep-alive")
+                    self.send_header("X-Accel-Buffering", "no")
                     self.end_headers()
-                    q = outer.worker.subscribe()
+                    q, missed = outer.worker.subscribe_with_replay(last_seq)
                     try:
-                        self.wfile.write(b"event: hello\ndata: {\"ok\":true}\n\n")
+                        snap = json.dumps({"ok": True, "state": outer.worker.get_state()}, ensure_ascii=False)
+                        self.wfile.write(f"retry: 2000\nevent: hello\ndata: {snap}\n\n".encode("utf-8"))
+                        self.wfile.write(f"event: snapshot\ndata: {snap}\n\n".encode("utf-8"))
+                        for evt in missed:
+                            seq_id = evt.get("seq", 0)
+                            self.wfile.write(
+                                f"id: {seq_id}\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8")
+                            )
                         self.wfile.flush()
-                        while True:
+                        while not outer._shutdown_event.is_set():
                             try:
-                                evt = q.get(timeout=15.0)
-                                msg = f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8")
+                                evt = q.get(timeout=10.0)
+                                seq_id = evt.get("seq", 0)
+                                msg = f"id: {seq_id}\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8")
                                 self.wfile.write(msg)
                                 self.wfile.flush()
                             except queue.Empty:
-                                self.wfile.write(b": keepalive\n\n")
+                                self.wfile.write(b": heartbeat\n\n")
                                 self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError, OSError):
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                         pass
                     finally:
                         outer.worker.unsubscribe(q)
@@ -258,8 +292,8 @@ class NeonStudioServer:
                         sess = outer.worker.create_session(
                             title=str(body.get("title") or "New Session"),
                             role=body.get("role"),
-                            model=str(body.get("model") or "gemini-4-neon"),
-                            reasoning=str(body.get("reasoning") or "high"),
+                            model=str(body["model"]) if body.get("model") else None,
+                            reasoning=str(body["reasoning"]) if body.get("reasoning") else None,
                             web_tool=str(body.get("web_tool") or "none"),
                         )
                         self._send_json({"ok": True, "session": sess}, HTTPStatus.CREATED)
@@ -268,11 +302,41 @@ class NeonStudioServer:
                     if path.startswith("/api/sessions/") and path.endswith("/chat"):
                         sid = path.split("/")[3]
                         msg = str(body.get("message") or "").strip()
-                        if not msg:
+                        raw_atts = body.get("attachments")
+                        atts = [str(x) for x in raw_atts] if isinstance(raw_atts, list) else None
+                        if not msg and not atts:
                             self._send_json({"ok": False, "error": "Empty message"}, HTTPStatus.BAD_REQUEST)
                             return
-                        res = outer.worker.start_chat_turn(sid, msg)
+                        if not msg and atts:
+                            msg = "Inspect the attached image/file."
+                        wt = str(body["web_tool"]) if body.get("web_tool") is not None else None
+                        res = outer.worker.start_chat_turn(sid, msg, attachments=atts, web_tool=wt)
                         self._send_json(res)
+                        return
+
+                    if path == "/api/upload":
+                        fname = str(body.get("filename") or "upload.png")
+                        b64 = str(body.get("content_b64") or "").strip()
+                        if not b64:
+                            self._send_json({"ok": False, "error": "Missing content_b64"}, HTTPStatus.BAD_REQUEST)
+                            return
+                        try:
+                            raw_bytes = base64.b64decode(b64, validate=True)
+                        except Exception:
+                            self._send_json({"ok": False, "error": "Invalid base64 payload"}, HTTPStatus.BAD_REQUEST)
+                            return
+                        if len(raw_bytes) > 12 * 1024 * 1024:
+                            self._send_json(
+                                {"ok": False, "error": "File exceeds 12 MB limit"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+                            )
+                            return
+                        saved = outer.worker.save_upload(fname, raw_bytes)
+                        self._send_json(saved, HTTPStatus.CREATED)
+                        return
+
+                    if path == "/api/settings":
+                        updated = outer.worker.update_settings(body)
+                        self._send_json({"ok": True, "settings": updated})
                         return
 
                     if path.startswith("/api/sessions/") and path.endswith("/cancel"):
@@ -324,7 +388,15 @@ class NeonStudioServer:
                         return
 
                     if path == "/api/browser/login":
-                        self._send_json(outer.worker.open_login_browser())
+                        self._send_json(outer.worker.open_login_browser(auto_hide_when_signed_in=True))
+                        return
+
+                    if path == "/api/browser/show":
+                        self._send_json(outer.worker.show_browser())
+                        return
+
+                    if path in ("/api/browser/hide", "/api/browser/minimize"):
+                        self._send_json(outer.worker.hide_browser())
                         return
 
                     self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
@@ -369,6 +441,7 @@ class NeonStudioServer:
         return Handler
 
     def start(self, *, background: bool = False) -> None:
+        self._shutdown_event.clear()
         self.worker.start()
         self._httpd = ThreadingHTTPServer((self.host, self.requested_port), self._make_handler())
         if background:
@@ -381,6 +454,7 @@ class NeonStudioServer:
                 self.shutdown()
 
     def shutdown(self) -> None:
+        self._shutdown_event.set()
         if self._httpd is not None:
             try:
                 self._httpd.shutdown()
