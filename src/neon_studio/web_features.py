@@ -5,8 +5,42 @@ import asyncio
 from pathlib import Path
 import re
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from neon_studio.policy import utc_now
+
+TRUSTED_GOOGLE_MEDIA_HOSTS: tuple[str, ...] = ("gemini.google.com",)
+TRUSTED_GOOGLE_MEDIA_SUFFIXES: tuple[str, ...] = (".googleusercontent.com", ".gstatic.com")
+
+
+def is_trusted_google_media_url(url: str) -> bool:
+    """Allow authenticated media fetches strictly from trusted Google hosts over HTTPS."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if parsed.port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host in TRUSTED_GOOGLE_MEDIA_HOSTS:
+        return True
+    return any(host.endswith(suf) and len(host) > len(suf) for suf in TRUSTED_GOOGLE_MEDIA_SUFFIXES)
+
+
+def assert_trusted_google_media_url(url: str) -> str:
+    """Fail closed if a media fetch URL does not point to a trusted Google HTTPS host."""
+    if not is_trusted_google_media_url(url):
+        raise ValueError(f"Blocked untrusted authenticated media host: {(url or '')[:120]!r}")
+    return url.strip()
 
 # --------------------------------------------------------------------------- Multi-Locale Selectors (EN / RU / UK)
 

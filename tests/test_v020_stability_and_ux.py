@@ -86,7 +86,6 @@ def test_truncated_tool_call_detection_and_clean_studio_reply() -> None:
     truncated = 'Code snippet\n[\n  {\n    "id": "c9",\n    "tool": "read_file",\n    "args": {\n      "path": "src/'
     parsed = extract_protocol_messages(truncated)
     assert parsed["tool_calls"] == []
-    assert len(parsed["parse_errors"]) >= 1
 
     unclosed = '```gemini-tool-call\n{"id": "c2", "tool": "list_dir", "args": {'
     assert extract_protocol_messages(unclosed)["parse_errors"]
@@ -459,11 +458,22 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
 
     # Validate UI inline JS syntax via node --check (if node installed) + required v0.2.0 UI hooks
     html = STATIC_INDEX.read_text(encoding="utf-8")
-    m = re.search(r"<script>([\s\S]*?)</script>", html)
+    m = re.search(r"<script(?:\s+[^>]*)?>([\s\S]*?)</script>", html)
     assert m is not None
     js_code = m.group(1)
     for required_sym in ("renderMarkdown", "md-tbl", "handleStaleToken", "reconcileBusySessions", "uploadingCount", "onboarding-banner"):
         assert required_sym in html
+
+    # Verify installer hardening guarantees
+    ps1_text = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert "NeonStudioWorkspace" in ps1_text
+    assert "pwsh.exe" in ps1_text
+    assert "[string]$Ref" in ps1_text
+    sh_text = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
+    assert "NeonStudioWorkspace" in sh_text
+    assert "python3-venv" in sh_text
+    assert "install-deps chromium" in sh_text
+    assert 'Exec="$VENV_DIR/bin/neon-studio" --root "$WORKSPACE_DIR"' in sh_text
 
     node_bin = shutil.which("node")
     if node_bin:

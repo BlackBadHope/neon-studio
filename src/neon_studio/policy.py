@@ -5,6 +5,7 @@ import datetime as _dt
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +26,10 @@ class SecretLeakError(PolicyError):
 
 class KillswitchHalted(PolicyError):
     """Raised when the user's local killswitch is triggered or malformed."""
+
+
+class P0HaltError(PolicyError):
+    """Raised when p0_halt.lock is present and blocks mutating operations."""
 
 
 class CommandPolicyError(PolicyError):
@@ -58,9 +63,28 @@ _SENSITIVE_DIR_NAMES = frozenset(
         ".ssh",
         ".gnupg",
         ".aws",
+        ".kube",
+        ".docker",
+        ".neon-studio",
+        "chrome-profile",
         "user data",
         "secrets",
+        ".mozilla",
+        "google-chrome",
+        "microsoft-edge",
+        "brave-browser",
+        "chromium",
     }
+)
+
+_SENSITIVE_SUBPATH_SEQUENCES: tuple[tuple[str, ...], ...] = (
+    ("google", "chrome"),
+    ("microsoft", "edge"),
+    ("mozilla", "firefox"),
+    ("application support", "firefox"),
+    ("application support", "google", "chrome"),
+    ("application support", "microsoft edge"),
+    ("application support", "chromium"),
 )
 
 _SENSITIVE_FILE_NAMES = frozenset(
@@ -75,6 +99,28 @@ _SENSITIVE_FILE_NAMES = frozenset(
         ".npmrc",
         ".pypirc",
         ".netrc",
+        ".git-credentials",
+        ".bash_history",
+        ".zsh_history",
+        ".python_history",
+        ".pgpass",
+        ".my.cnf",
+        "kubeconfig",
+        "killswitch.json",
+        "p0_ledger.jsonl",
+        "p0_halt.lock",
+        "idempotency.jsonl",
+        "cookies",
+        "cookies-journal",
+        "cookies.sqlite",
+        "login data",
+        "login data-journal",
+        "logins.json",
+        "local state",
+        "web data",
+        "key4.db",
+        "key3.db",
+        "cert9.db",
     }
 )
 
@@ -83,20 +129,42 @@ _SENSITIVE_EXTENSIONS = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".kdb
 _SAFE_ENV_EXAMPLES = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
 
 
+def _is_junction_or_symlink(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        pass
+    is_junc = getattr(path, "is_junction", None)
+    if callable(is_junc):
+        try:
+            if is_junc():
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def _is_sensitive_relative(rel_parts: tuple[str, ...]) -> str | None:
-    for part in rel_parts[:-1]:
-        low = part.lower()
+    low_parts = tuple(p.lower() for p in rel_parts)
+    for part, low in zip(rel_parts, low_parts):
         if low in _SENSITIVE_DIR_NAMES:
             return f"Restricted directory component: {part!r}"
+    for seq in _SENSITIVE_SUBPATH_SEQUENCES:
+        seq_len = len(seq)
+        if seq_len <= len(low_parts):
+            for idx in range(len(low_parts) - seq_len + 1):
+                if low_parts[idx : idx + seq_len] == seq:
+                    return f"Restricted browser/profile directory: {'/'.join(rel_parts[idx : idx + seq_len])!r}"
     if rel_parts:
         name = rel_parts[-1]
-        low = name.lower()
+        low = low_parts[-1]
         if low in _SAFE_ENV_EXAMPLES:
             return None
         if low == ".env" or low.startswith(".env."):
             return f"Restricted environment file: {name!r}"
         if low in _SENSITIVE_FILE_NAMES:
-            return f"Restricted credential file: {name!r}"
+            return f"Restricted credential/state file: {name!r}"
         for ext in _SENSITIVE_EXTENSIONS:
             if low.endswith(ext):
                 return f"Restricted key/certificate file: {name!r}"
@@ -114,9 +182,11 @@ def _validate_raw_path_string(raw: str) -> None:
 
     # Normalize slashes for component inspection
     norm = stripped.replace("\\", "/")
-    # Strip Windows drive prefix like C:/ for component checks
+    # Reject Windows drive-relative paths (e.g. D:file.txt or D:) and strip drive prefix C:/
     comp_str = norm
     if len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":":
+        if len(norm) == 2 or norm[2] != "/":
+            raise PathJailError(f"Drive-relative paths are forbidden: {raw!r}")
         comp_str = norm[2:]
     if ":" in comp_str:
         raise PathJailError(f"NTFS alternate data streams / colons are forbidden: {raw!r}")
@@ -131,6 +201,18 @@ def _validate_raw_path_string(raw: str) -> None:
         stem = part.split(".")[0].lower()
         if stem in _WIN_RESERVED_NAMES:
             raise PathJailError(f"Windows reserved device name is forbidden: {part!r}")
+
+
+def _check_intermediate_links(root: Path, parts: tuple[str, ...]) -> None:
+    cur = root
+    for part in parts:
+        cur = cur / part
+        if _is_junction_or_symlink(cur):
+            link_target = cur.resolve(strict=False)
+            try:
+                link_target.relative_to(root)
+            except ValueError as exc:
+                raise PathJailError(f"Symlink/junction {str(cur)!r} escapes workspace root.") from exc
 
 
 def resolve_workspace_path(
@@ -148,10 +230,19 @@ def resolve_workspace_path(
     candidate = Path(raw)
     if candidate.is_absolute():
         joined = candidate
+        try:
+            lexical_rel = candidate.relative_to(root)
+        except ValueError:
+            lexical_rel = None
     else:
         joined = root / candidate
+        lexical_rel = candidate
 
-    # Walk existing prefix to catch symlinks/junctions escaping root
+    # Walk pre-resolution lexical prefix to catch symlinks/junctions escaping root
+    if lexical_rel is not None:
+        raw_parts = tuple(p for p in lexical_rel.parts if p not in ("", "."))
+        _check_intermediate_links(root, raw_parts)
+
     try:
         resolved = joined.resolve(strict=False)
     except Exception as exc:
@@ -163,21 +254,17 @@ def resolve_workspace_path(
     except ValueError as exc:
         raise PathJailError(f"Path {raw!r} escapes workspace root {str(root)!r}") from exc
 
-    # Also verify no intermediate existing symlink points outside root
-    cur = root
-    for part in rel.parts:
-        cur = cur / part
-        if cur.is_symlink():
-            link_target = cur.resolve(strict=False)
-            try:
-                link_target.relative_to(root)
-            except ValueError as exc:
-                raise PathJailError(f"Symlink {str(cur)!r} escapes workspace root.") from exc
+    # Also verify no post-resolution intermediate symlink or NTFS junction points outside root
+    _check_intermediate_links(root, rel.parts)
 
     if not allow_sensitive:
         reason = _is_sensitive_relative(rel.parts)
         if reason:
             raise PathJailError(reason)
+        state_dir = default_state_dir()
+        if state_dir != root and root in state_dir.parents:
+            if resolved == state_dir or state_dir in resolved.parents:
+                raise PathJailError(f"Restricted Neon Studio state directory: {str(state_dir)!r}")
 
     if not allow_missing and not resolved.exists():
         raise PathJailError(f"Path does not exist: {raw!r}")
@@ -190,7 +277,8 @@ def resolve_workspace_path(
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----")),
+    ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----")),
+    ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
     ("openai_key", re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
@@ -198,8 +286,23 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("slack_token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{16,}\b")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b")),
+    ("telegram_bot_token", re.compile(r"\b\d{8,11}:AA[A-Za-z0-9_-]{30,}\b")),
     ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
     ("bearer_token", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{24,}\b")),
+    ("basic_auth", re.compile(r"(?i)\bAuthorization\s*:\s*Basic\s+[A-Za-z0-9+/=]{6,}")),
+    (
+        "cookie_header",
+        re.compile(
+            r"(?i)\b(?:Set-Cookie|Cookie)\s*:\s*[A-Za-z0-9_.-]+=[^\s;,\r\n\"'{}]{4,}(?:\s*;[^;\r\n\"'{}]*)*"
+        ),
+    ),
+    (
+        "db_connection_uri",
+        re.compile(
+            r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqp|amqps)://"
+            r"[^/\s:@\"'{}]{0,64}:[^/\s@\"'{}]{3,128}@[^\s\"'{}]+"
+        ),
+    ),
 )
 
 _ASSIGNMENT_SECRET_RE = re.compile(
@@ -208,27 +311,76 @@ _ASSIGNMENT_SECRET_RE = re.compile(
     r"\s*(?:=|:)\s*(?P<q>\\?['\"])?(?P<val>[^\s'\"`,;}{\\]{12,})(?:\\?['\"])?"
 )
 
-_PLACEHOLDER_HINTS = (
-    "example",
-    "placeholder",
-    "changeme",
+_SHORT_PASSWORD_RE = re.compile(
+    r"(?im)(?<![A-Za-z0-9_])"
+    r"(?P<key>(?:password|passwd|db[_-]?password))"
+    r"\s*(?:=|:)\s*(?P<q>\\?['\"])?(?P<val>[^\s'\"`,;}{\\]{6,11})(?:\\?['\"])?(?=$|[\s'\"`,;}{\\])"
+)
+
+_EXACT_PLACEHOLDERS = frozenset(
+    {
+        "none",
+        "null",
+        "nil",
+        "true",
+        "false",
+        "n/a",
+        "na",
+        "absent",
+        "disabled",
+        "empty",
+        "unset",
+        "unconfigured",
+        "unavailable",
+        "not_configured",
+        "not-configured",
+        "placeholder",
+        "changeme",
+        "change_me",
+        "change-me",
+        "example",
+        "dummy",
+        "fake",
+        "redacted",
+        "hidden",
+        "secret",
+        "password",
+        "passwd",
+        "token",
+        "string",
+        "str",
+        "bytes",
+        "optional",
+        "any",
+        "object",
+        "default",
+    }
+)
+
+_PLACEHOLDER_PREFIXES = (
     "your_",
     "your-",
     "replace_",
-    "dummy",
-    "fake",
-    "xxxx",
-    "****",
-    "none",
-    "absent",
-    "disabled",
-    "unconfigured",
-    "unavailable",
-    "not_configured",
+    "replace-",
+    "insert_",
+    "insert-",
+    "changeme",
+    "todo_",
+    "todo-",
     "<",
     "${",
     "env.",
     "os.environ",
+    "process.env",
+)
+
+_PLACEHOLDER_SUFFIXES = (
+    "_placeholder",
+    "-placeholder",
+    "_example",
+    "-example",
+    "_here",
+    "-here",
 )
 
 _FILENAME_EXTS = (".py", ".js", ".ts", ".json", ".yaml", ".yml", ".md", ".txt", ".sh", ".ps1", ".html", ".css")
@@ -236,11 +388,22 @@ _FILENAME_EXTS = (".py", ".js", ".ts", ".json", ".yaml", ".yml", ".md", ".txt", 
 
 def _is_false_positive_value(val: str, *, quoted: bool = False) -> bool:
     low = val.lower().strip()
+    if not low:
+        return True
     if _SHA256_HEX_RE.fullmatch(val):
         return True
     if any(low.endswith(ext) for ext in _FILENAME_EXTS):
         return True
-    if any(h in low for h in _PLACEHOLDER_HINTS):
+    if len(low) >= 4 and set(low) <= {"x", "*", ".", "-", "_"}:
+        return True
+    stripped_brackets = low.strip("<>[]")
+    if low in _EXACT_PLACEHOLDERS or stripped_brackets in _EXACT_PLACEHOLDERS:
+        return True
+    if low.startswith(_PLACEHOLDER_PREFIXES):
+        return True
+    if low.endswith(_PLACEHOLDER_SUFFIXES):
+        return True
+    if not quoted and re.fullmatch(r"(?:Optional|Union|Sequence|Mapping|List|Dict)\[[^\]]+\]", val):
         return True
     # Unquoted snake_case or dotted identifier (e.g. api_key = config.api_key_name)
     if not quoted and re.fullmatch(r"[a-z_][a-z0-9_.]*", val) and ("_" in val or "." in val):
@@ -259,12 +422,18 @@ def find_secrets(text: str) -> list[dict[str, str]]:
             if _SHA256_HEX_RE.fullmatch(raw):
                 continue
             hits.append({"kind": kind, "preview": f"{raw[:6]}...[redacted]"})
-    for m in _ASSIGNMENT_SECRET_RE.finditer(text):
-        key = m.group("key")
-        val = m.group("val")
-        if _is_false_positive_value(val, quoted=bool(m.group("q"))):
-            continue
-        hits.append({"kind": f"assignment:{key.lower()}", "preview": f"{key}=***[redacted]"})
+    seen_spans: set[tuple[int, int]] = set()
+    for regex in (_ASSIGNMENT_SECRET_RE, _SHORT_PASSWORD_RE):
+        for m in regex.finditer(text):
+            span = m.span()
+            if span in seen_spans:
+                continue
+            key = m.group("key")
+            val = m.group("val")
+            if _is_false_positive_value(val, quoted=bool(m.group("q"))):
+                continue
+            seen_spans.add(span)
+            hits.append({"kind": f"assignment:{key.lower()}", "preview": f"{key}=***[redacted]"})
     return hits
 
 
@@ -290,7 +459,9 @@ def redact_secrets(text: str) -> str:
             return m.group(0)
         return f"{m.group('key')}=[REDACTED]"
 
-    return _ASSIGNMENT_SECRET_RE.sub(_repl, out)
+    out = _ASSIGNMENT_SECRET_RE.sub(_repl, out)
+    out = _SHORT_PASSWORD_RE.sub(_repl, out)
+    return out
 
 
 # --------------------------------------------------------------------------- Optional User Killswitch
@@ -344,53 +515,317 @@ _DENIED_SHELL_RE = re.compile(
     r")"
 )
 
-_MUTATING_OPERATORS_RE = re.compile(
-    r"(?:>>|(?<![0-9&])>(?!\s*(?:/dev/null|\$null|NUL)\b)|`|\$\(|&&|\|\||;)"
-)
-
 _SENSITIVE_OR_ESCAPE_SHELL_RE = re.compile(
     r"(?i)("
     r"(?:^|[\s\"'=,/\\])\.\.(?:$|[\s\"'/\\])|"
     r"(?:^|[\s\"'=])~(?:/|\\|$|\s)|"
-    r"\$HOME\b|%USERPROFILE%|%APPDATA%|\$env:|"
-    r"(?:^|[\s\"'=])[A-Za-z]:[\\/]|"
-    r"(?:^|[\s\"'=])/(?:etc|root|home|Users|var|proc|sys)\b|"
+    r"\$HOME\b|%USERPROFILE%|%APPDATA%|\$env:|\$\{env:|"
+    r"\b(?:HKLM|HKCU|HKCR|HKU|HKCC|Variable|Cert|Alias|Function|WSMan|Env):|"
+    r"\bRegistry::|"
+    r"(?:^|[\s\"'=])(?:\\\\|//(?![\s/]))|"
+    r"(?:^|[\s\"'=])[A-Za-z]:|"
+    r"(?:^|[\s\"'=])/(?:private/etc|private/var|private/tmp|etc|root|home|Users|var|proc|sys|tmp|opt|dev|Volumes|Library|System)\b|"
     r"(?:^|[\s\"'=/\\])\.env(?:\.[A-Za-z0-9_-]+)?\b|"
-    r"(?:^|[\s\"'=/\\])\.ssh\b|"
-    r"\b(?:id_rsa|id_ed25519|id_ecdsa)\b|"
+    r"(?:^|[\s\"'=/\\])\.(?:ssh|gnupg|aws|kube|docker|neon-studio|mozilla|bash_history|zsh_history|git-credentials)\b|"
+    r"(?:^|[\s\"'=/\\])(?:chrome-profile|killswitch\.json|p0_ledger\.jsonl|p0_halt\.lock|idempotency\.jsonl)\b|"
+    r"\b(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|Login Data|Cookies\.sqlite)\b|"
     r"\.(?:pem|key|pfx|p12|kdbx)\b|"
     r"\bprintenv\b|\b(?:Get-ChildItem|Get-Item|dir|ls)\s+Env:|"
     r"^\s*(?:env|set)\s*$"
     r")"
 )
 
-_RO_LEADING_RE = re.compile(
-    r"(?i)^\s*("
-    r"git\s+(status|log|diff|show|branch|rev-parse|ls-files|tag|describe)\b|"
-    r"(ls|dir|pwd|whoami|uname|hostname|date|id|which|where)\b|"
-    r"(cat|head|tail|wc|rg|grep|egrep|fgrep|stat|file|sha256sum|shasum)\b|"
-    r"(Get-ChildItem|Get-Content|Select-String|Test-Path|Get-Item|Get-FileHash|Get-Location|Get-Date)\b|"
-    r"(python|python3|py)\s+(-[A-Za-z0-9.]+\s+)*(--version|-V|-m\s+(pytest|unittest|py_compile))\b|"
-    r"pytest\b|"
-    r"(node|npm|cargo|go|rustc)\s+(--version|-v|version)\b"
-    r")"
-)
+_RO_FORBIDDEN_METACHARS = frozenset("\n\r\x0b\x0c|&;<>()`${}*?[]~!#%")
 
-_MUTATING_KEYWORDS_RE = re.compile(
-    r"(?i)\b("
-    r"rm|rmdir|mv|cp|mkdir|touch|tee|truncate|chmod|chown|ln|install|sed\s+-i|perl\s+-i|"
-    r"Remove-Item|Set-Content|Add-Content|Out-File|Clear-Content|Move-Item|Copy-Item|Rename-Item|New-Item|"
-    r"git\s+(commit|push|pull|merge|rebase|checkout|reset|clean|cherry-pick|stash|add)|"
-    r"(pip|pip3|npm|yarn|pnpm|cargo|apt|apt-get|brew)\s+(install|uninstall|remove|upgrade|add|publish)|"
-    r"kill|pkill|killall|Stop-Process|Stop-Service|Start-Service|Restart-Service"
-    r")\b"
+_GIT_RO_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "status": frozenset(
+        {"-s", "--short", "-b", "--branch", "--porcelain", "--ignored", "-u", "--untracked-files", "--no-renames", "--"}
+    ),
+    "log": frozenset(
+        {
+            "-n", "--max-count", "--oneline", "--stat", "--shortstat", "--name-only", "--name-status",
+            "--graph", "--decorate", "--all", "--no-merges", "--merges", "--first-parent",
+            "--since", "--until", "--author", "--grep", "-p", "--patch", "--no-patch",
+            "--abbrev-commit", "--reverse", "--",
+        }
+    ),
+    "diff": frozenset(
+        {
+            "--stat", "--shortstat", "--name-only", "--name-status", "--cached", "--staged",
+            "--numstat", "--summary", "--word-diff", "-w", "--ignore-all-space",
+            "-b", "--ignore-space-change", "--no-ext-diff", "--no-textconv", "-U", "--unified", "--",
+        }
+    ),
+    "show": frozenset(
+        {
+            "--stat", "--shortstat", "--name-only", "--name-status", "--oneline",
+            "--no-patch", "-s", "--no-ext-diff", "--no-textconv", "--",
+        }
+    ),
+    "branch": frozenset(
+        {
+            "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose",
+            "--list", "--show-current", "--merged", "--no-merged",
+        }
+    ),
+    "tag": frozenset({"-l", "--list", "-n", "--merged", "--no-merged"}),
+    "rev-parse": frozenset({"--abbrev-ref", "--short", "--verify", "--is-inside-work-tree", "--show-toplevel"}),
+    "ls-files": frozenset(
+        {"-m", "--modified", "-o", "--others", "-c", "--cached", "-d", "--deleted", "--exclude-standard", "-s", "--stage", "--"}
+    ),
+    "describe": frozenset({"--tags", "--always", "--dirty", "--long", "--exact-match"}),
+}
+
+_GIT_FLAGS_WITH_EQ_VALUE = frozenset(
+    {"--max-count", "--since", "--until", "--author", "--grep", "--unified", "--untracked-files", "--abbrev", "--porcelain"}
 )
+_GIT_FLAGS_WITH_NEXT_VALUE = frozenset({"-n", "--max-count", "--since", "--until", "--author", "--grep", "-U", "--unified"})
+_GIT_NO_POSITIONAL_SUBCOMMANDS = frozenset({"branch", "tag"})
+
+_LS_SHORT_FLAG_CHARS = frozenset("laAh1trSdR")
+_LS_LONG_FLAGS = frozenset({"--all", "--almost-all", "--human-readable", "--reverse", "--recursive"})
+_GCI_FLAGS = frozenset({"-path", "-name", "-file", "-directory", "-recurse", "-depth"})
+_GCI_VALUE_FLAGS = frozenset({"-path", "-depth"})
+_RG_FLAGS = frozenset(
+    {"-n", "-i", "-l", "-c", "-F", "-w", "-H", "-s", "--files", "--line-number", "--ignore-case", "--fixed-strings", "--files-with-matches", "--"}
+)
+_GREP_FLAGS = frozenset({"-n", "-i", "-l", "-c", "-F", "-w", "-H", "-r", "-R", "-E", "--"})
+_WC_FLAGS = frozenset({"-l", "-w", "-c", "-m", "-L"})
+_ZERO_ARG_RO_COMMANDS = frozenset({"pwd", "get-location", "whoami", "hostname", "date", "get-date", "id"})
+_UNAME_FLAGS = frozenset({"-a", "-s", "-n", "-r", "-m", "-p", "-o"})
+_VERSION_ONLY_COMMANDS = frozenset({"node", "npm", "cargo", "rustc"})
+_PY_COMMANDS = frozenset({"python", "python3", "py"})
+_PY_SELECTOR_RE = re.compile(r"^-3(?:\.\d+)?$")
+_SAFE_BIN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _tokenize_ro_command(cmd: str) -> list[str] | None:
+    """Strictly tokenize a candidate RO command; return None if any shell metacharacter or bad syntax exists."""
+    if any(ch in _RO_FORBIDDEN_METACHARS for ch in cmd):
+        return None
+    if "::" in cmd:
+        return None
+    if re.search(r"\\[\s\"'\\]", cmd):
+        return None
+    try:
+        raw_tokens = shlex.split(cmd, posix=False)
+    except ValueError:
+        return None
+    if not raw_tokens:
+        return None
+    tokens: list[str] = []
+    for tok in raw_tokens:
+        if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"'):
+            inner = tok[1:-1]
+            if tok[0] in inner:
+                return None
+            tokens.append(inner)
+        else:
+            if "'" in tok or '"' in tok:
+                return None
+            tokens.append(tok)
+    return tokens
+
+
+def _is_safe_ro_relpath_arg(arg: str, *, allow_colon_ref: bool = False) -> bool:
+    if not arg or arg.startswith("/") or arg.startswith("\\"):
+        return False
+    if len(arg) >= 2 and arg[0].isalpha() and arg[1] == ":":
+        return False
+    if ".." in arg.replace("\\", "/").split("/"):
+        return False
+    if ":" in arg:
+        if not allow_colon_ref:
+            return False
+        _, _, ref_path = arg.partition(":")
+        if not ref_path or ref_path.startswith("/") or ref_path.startswith("\\"):
+            return False
+        parts = tuple(p for p in ref_path.replace("\\", "/").split("/") if p)
+        if ".." in parts or _is_sensitive_relative(parts):
+            return False
+        return True
+    parts = tuple(p for p in arg.replace("\\", "/").split("/") if p)
+    if _is_sensitive_relative(parts):
+        return False
+    return True
+
+
+def _is_allowlisted_git_ro(tokens: list[str]) -> bool:
+    if len(tokens) < 2:
+        return False
+    sub = tokens[1]
+    if sub in ("--version", "-v") and len(tokens) == 2:
+        return True
+    if sub.startswith("-") or sub not in _GIT_RO_SUBCOMMANDS:
+        return False
+    allowed_flags = _GIT_RO_SUBCOMMANDS[sub]
+    args = tokens[2:]
+    expect_value = False
+    after_double_dash = False
+    for arg in args:
+        if expect_value:
+            expect_value = False
+            if not arg or arg.startswith("-") or not _is_safe_ro_relpath_arg(arg):
+                return False
+            continue
+        if after_double_dash:
+            if not _is_safe_ro_relpath_arg(arg):
+                return False
+            continue
+        if arg == "--":
+            after_double_dash = True
+            continue
+        if arg.startswith("-"):
+            if "=" in arg:
+                flag_name, _, flag_val = arg.partition("=")
+                if flag_name not in allowed_flags or flag_name not in _GIT_FLAGS_WITH_EQ_VALUE:
+                    return False
+                if not flag_val or not _is_safe_ro_relpath_arg(flag_val):
+                    return False
+            elif re.fullmatch(r"-\d+", arg) and sub == "log":
+                continue
+            elif re.fullmatch(r"-U\d+", arg) and sub == "diff":
+                continue
+            elif arg in allowed_flags:
+                if arg in _GIT_FLAGS_WITH_NEXT_VALUE:
+                    expect_value = True
+            else:
+                return False
+        else:
+            if sub in _GIT_NO_POSITIONAL_SUBCOMMANDS:
+                return False
+            if not _is_safe_ro_relpath_arg(arg, allow_colon_ref=(sub == "show")):
+                return False
+    return not expect_value
+
+
+def _is_allowlisted_ro_tokens(tokens: list[str]) -> bool:
+    prog_raw = tokens[0]
+    if not prog_raw or "/" in prog_raw or "\\" in prog_raw or ":" in prog_raw:
+        return False
+    prog = prog_raw.lower()
+    args = tokens[1:]
+
+    if prog == "git":
+        return _is_allowlisted_git_ro(tokens)
+
+    if prog in _ZERO_ARG_RO_COMMANDS:
+        return len(args) == 0
+
+    if prog == "uname":
+        return all(a in _UNAME_FLAGS for a in args)
+
+    if prog in ("which", "where", "where.exe"):
+        return len(args) == 1 and bool(_SAFE_BIN_NAME_RE.fullmatch(args[0]))
+
+    if prog in _PY_COMMANDS:
+        if len(args) == 1 and args[0] in ("--version", "-V"):
+            return True
+        if prog == "py" and len(args) == 2 and _PY_SELECTOR_RE.fullmatch(args[0]) and args[1] in ("--version", "-V"):
+            return True
+        return False
+
+    if prog in _VERSION_ONLY_COMMANDS:
+        return len(args) == 1 and args[0] in ("--version", "-v", "-V")
+
+    if prog == "go":
+        return args == ["version"]
+
+    if prog == "ls":
+        for a in args:
+            if a.startswith("--"):
+                if a not in _LS_LONG_FLAGS:
+                    return False
+            elif a.startswith("-") and len(a) > 1:
+                if not set(a[1:]).issubset(_LS_SHORT_FLAG_CHARS):
+                    return False
+            else:
+                if not _is_safe_ro_relpath_arg(a):
+                    return False
+        return True
+
+    if prog == "dir":
+        for a in args:
+            if a.lower() in ("/b", "/s", "/a", "/on", "-l", "-a", "-la", "-al"):
+                continue
+            if a.startswith("-") or a.startswith("/"):
+                return False
+            if not _is_safe_ro_relpath_arg(a):
+                return False
+        return True
+
+    if prog == "get-childitem":
+        expect_val = False
+        for a in args:
+            low = a.lower()
+            if expect_val:
+                expect_val = False
+                if not _is_safe_ro_relpath_arg(a):
+                    return False
+                continue
+            if low.startswith("-"):
+                if low not in _GCI_FLAGS:
+                    return False
+                if low in _GCI_VALUE_FLAGS:
+                    expect_val = True
+            else:
+                if not _is_safe_ro_relpath_arg(a):
+                    return False
+        return not expect_val
+
+    if prog == "wc":
+        for a in args:
+            if a.startswith("-"):
+                if a not in _WC_FLAGS:
+                    return False
+            else:
+                if not _is_safe_ro_relpath_arg(a):
+                    return False
+        return True
+
+    if prog in ("stat", "file", "sha256sum", "shasum", "test-path", "get-item", "get-filehash"):
+        if not args:
+            return False
+        for a in args:
+            if a.startswith("-"):
+                if prog == "get-filehash" and a.lower() in ("-algorithm", "-path"):
+                    continue
+                if prog == "get-filehash" and a.upper() in ("SHA256", "SHA1", "MD5"):
+                    continue
+                if prog == "shasum" and a in ("-a", "256"):
+                    continue
+                return False
+            if not _is_safe_ro_relpath_arg(a):
+                return False
+        return True
+
+    if prog in ("rg", "grep"):
+        allowed = _RG_FLAGS if prog == "rg" else _GREP_FLAGS
+        positional = 0
+        after_dd = False
+        for a in args:
+            if not after_dd and a == "--":
+                after_dd = True
+                continue
+            if not after_dd and a.startswith("-"):
+                if a not in allowed:
+                    return False
+            else:
+                positional += 1
+                if positional >= 2 or (prog == "rg" and "--files" in args):
+                    if not _is_safe_ro_relpath_arg(a):
+                        return False
+                elif len(a) > 128:
+                    return False
+        return positional >= 1 or (prog == "rg" and "--files" in args)
+
+    return False
 
 
 def classify_shell_command(command: str) -> str:
-    """Classify a shell command as 'ro', 'mutating', or 'denied'."""
+    """Classify a shell command as 'ro', 'mutating', or 'denied' using a strict positive RO token allowlist."""
     cmd = (command or "").strip()
-    if not cmd or len(cmd) > 4000:
+    if not cmd or len(cmd) > 4000 or "\x00" in cmd:
         return "denied"
     try:
         assert_no_secrets(cmd, context="shell_command")
@@ -400,11 +835,9 @@ def classify_shell_command(command: str) -> str:
         return "denied"
     if _SENSITIVE_OR_ESCAPE_SHELL_RE.search(cmd):
         return "denied"
-    if _MUTATING_KEYWORDS_RE.search(cmd):
-        return "mutating"
-    if _MUTATING_OPERATORS_RE.search(cmd):
-        return "mutating"
-    if _RO_LEADING_RE.search(cmd):
+
+    tokens = _tokenize_ro_command(cmd)
+    if tokens is not None and _is_allowlisted_ro_tokens(tokens):
         return "ro"
     return "mutating"
 

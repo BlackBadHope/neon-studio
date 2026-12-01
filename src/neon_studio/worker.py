@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -65,6 +66,167 @@ from neon_studio.web_features import (
 GEMINI_APP_URL = "https://gemini.google.com/app"
 VALID_CHAT_URL_RE = re.compile(r"^https://gemini\.google\.com/app/[A-Za-z0-9_-]{6,}")
 SAFE_UPLOAD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+MAX_UPLOAD_DIR_BYTES = 100 * 1024 * 1024  # 100 MB total upload directory quota
+
+ALLOWED_UPLOAD_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".pdf",
+        ".txt",
+        ".md",
+        ".json",
+        ".csv",
+        ".log",
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".html",
+        ".css",
+        ".yml",
+        ".yaml",
+        ".toml",
+        ".xml",
+        ".sql",
+        ".go",
+        ".rs",
+        ".java",
+        ".c",
+        ".cpp",
+        ".h",
+    }
+)
+TEXT_UPLOAD_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".txt",
+        ".md",
+        ".json",
+        ".csv",
+        ".log",
+        ".py",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".html",
+        ".css",
+        ".yml",
+        ".yaml",
+        ".toml",
+        ".xml",
+        ".sql",
+        ".go",
+        ".rs",
+        ".java",
+        ".c",
+        ".cpp",
+        ".h",
+    }
+)
+ALLOWED_UPLOAD_MIME_PREFIXES: tuple[str, ...] = ("image/", "text/")
+ALLOWED_UPLOAD_MIME_EXACT: frozenset[str] = frozenset(
+    {"application/json", "application/pdf", "application/xml", "application/octet-stream"}
+)
+_UNSAFE_SANDBOX_FLAGS: tuple[str, ...] = (
+    "--no-sandbox",
+    "--disable-gpu-sandbox",
+    "--disable-seccomp-filter-sandbox",
+)
+
+
+def _is_ghost_mode_supported() -> bool:
+    return sys.platform == "win32"
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fp:
+            fp.write(data)
+            fp.flush()
+            try:
+                os.fsync(fp.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def validate_profile_dir(profile_dir: Path | str) -> Path:
+    """Reject system Chrome/Edge/Chromium/Brave/Firefox user-data directories to protect personal browser profiles."""
+    resolved = Path(profile_dir).expanduser().resolve()
+    norm = str(resolved).replace("\\", "/").rstrip("/").lower()
+    parts = [p.lower() for p in resolved.parts]
+
+    home = Path.home().resolve()
+    local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local")).resolve()
+    roaming_app = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming")).resolve()
+    blocked_roots = [
+        local_app / "Google" / "Chrome" / "User Data",
+        local_app / "Microsoft" / "Edge" / "User Data",
+        local_app / "Chromium" / "User Data",
+        local_app / "BraveSoftware" / "Brave-Browser" / "User Data",
+        roaming_app / "Mozilla" / "Firefox",
+        local_app / "Mozilla" / "Firefox",
+        home / "Library" / "Application Support" / "Google" / "Chrome",
+        home / "Library" / "Application Support" / "Microsoft Edge",
+        home / "Library" / "Application Support" / "Chromium",
+        home / "Library" / "Application Support" / "BraveSoftware" / "Brave-Browser",
+        home / "Library" / "Application Support" / "Firefox",
+        home / ".config" / "google-chrome",
+        home / ".config" / "chromium",
+        home / ".config" / "microsoft-edge",
+        home / ".config" / "BraveSoftware" / "Brave-Browser",
+        home / ".mozilla" / "firefox",
+    ]
+    for root in blocked_roots:
+        r_norm = str(root).replace("\\", "/").rstrip("/").lower()
+        if norm == r_norm or norm.startswith(r_norm + "/"):
+            raise ValueError(
+                f"Refusing to use personal/system browser profile directory: {resolved}. "
+                "Use an isolated directory such as ~/.neon-studio/chrome-profile."
+            )
+
+    # Also block generic system browser profile path patterns regardless of env overrides
+    blocked_seqs: tuple[tuple[str, ...], ...] = (
+        ("google", "chrome", "user data"),
+        ("microsoft", "edge", "user data"),
+        ("chromium", "user data"),
+        ("bravesoftware", "brave-browser", "user data"),
+        ("mozilla", "firefox"),
+        ("application support", "google", "chrome"),
+        ("application support", "microsoft edge"),
+        ("application support", "firefox"),
+        (".config", "google-chrome"),
+        (".config", "chromium"),
+        (".config", "microsoft-edge"),
+        (".mozilla", "firefox"),
+    )
+    for seq in blocked_seqs:
+        n = len(seq)
+        for i in range(len(parts) - n + 1):
+            if tuple(parts[i : i + n]) == seq:
+                raise ValueError(
+                    f"Refusing to use system browser user-data directory: {resolved}. "
+                    "Use an isolated profile directory."
+                )
+    return resolved
 
 # Hardened Chromium launch flags (keep Chromium sandbox intact, prevent ghost-window occlusion throttling)
 _PW_DISABLED_FEATURES: tuple[str, ...] = (
@@ -168,87 +330,313 @@ def detect_browser_executable() -> str | None:
     return None
 
 
-def audit_chrome_sandbox(profile_dir: Path | str | None = None) -> dict[str, Any]:
-    """Cross-platform check verifying no Chromium instance for profile_dir runs with --no-sandbox."""
-    target_marker = str(Path(profile_dir).resolve()).lower() if profile_dir else "chrome-profile"
+def _has_unsafe_sandbox_flag(cmdline: str) -> bool:
+    low = (cmdline or "").lower()
+    return any(flag in low for flag in _UNSAFE_SANDBOX_FLAGS)
+
+
+def _collect_all_processes() -> list[tuple[int, int, str]]:
+    """Return list of (pid, ppid, cmdline) tuples for running OS processes; raises on enumeration failure."""
+    procs: list[tuple[int, int, str]] = []
+    if sys.platform == "win32":
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        if not shell:
+            raise RuntimeError("Neither pwsh nor powershell is available for Win32 process audit")
+        cmd = [
+            shell,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress",
+        ]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+            **hidden_subprocess_kwargs(),
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Win32 process audit command failed (rc={proc.returncode}): {(proc.stderr or '').strip()[:200]}")
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return []
+        items = json.loads(raw)
+        if isinstance(items, dict):
+            items = [items]
+        for item in items:
+            pid = int(item.get("ProcessId") or 0)
+            ppid = int(item.get("ParentProcessId") or 0)
+            name = str(item.get("Name") or "")
+            cmdline = str(item.get("CommandLine") or name)
+            if pid > 0:
+                procs.append((pid, ppid, cmdline))
+        return procs
+
+    if sys.platform.startswith("linux"):
+        proc_root = Path("/proc")
+        if not proc_root.is_dir():
+            raise RuntimeError("/proc filesystem unavailable for Linux process audit")
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                cmdline = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+                stat_txt = (entry / "stat").read_text(encoding="utf-8", errors="ignore")
+                rparen = stat_txt.rfind(")")
+                ppid = int(stat_txt[rparen + 2 :].split()[1]) if rparen != -1 else 0
+            except Exception:
+                continue
+            procs.append((pid, ppid, cmdline))
+        return procs
+
+    # macOS / BSD
+    proc = subprocess.run(["ps", "-eo", "pid,ppid,command"], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ps process audit failed (rc={proc.returncode})")
+    for line in (proc.stdout or "").splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) >= 3 and parts[0].isdigit() and parts[1].isdigit():
+            procs.append((int(parts[0]), int(parts[1]), parts[2]))
+    return procs
+
+
+def audit_chrome_sandbox(
+    profile_dir: Path | str | None = None,
+    *,
+    browser_active: bool = False,
+) -> dict[str, Any]:
+    """Fail-closed descendant PID-tree check verifying no Chromium process for profile_dir disables sandbox."""
+    target_marker = str(Path(profile_dir).resolve()).replace("\\", "/").rstrip("/").lower() if profile_dir else "chrome-profile"
     matched_pids: list[int] = []
     unsafe_pids: list[int] = []
+    profile_is_locked = False
+    if profile_dir is not None:
+        try:
+            profile_is_locked = NeonStudioWorker._profile_locked(Path(profile_dir))
+        except Exception:
+            profile_is_locked = False
 
     try:
-        if sys.platform == "win32":
-            shell = shutil.which("pwsh") or shutil.which("powershell")
-            if shell:
-                cmd = [
-                    shell,
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'chrome|chromium|msedge' } "
-                    "| Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress",
-                ]
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=8,
-                    stdin=subprocess.DEVNULL,
-                    **hidden_subprocess_kwargs(),
-                )
-                raw = (proc.stdout or "").strip()
-                if raw:
-                    items = json.loads(raw)
-                    if isinstance(items, dict):
-                        items = [items]
-                    for item in items:
-                        cmdline = str(item.get("CommandLine") or "")
-                        if target_marker in cmdline.lower():
-                            pid = int(item.get("ProcessId") or 0)
-                            matched_pids.append(pid)
-                            if "--no-sandbox" in cmdline.lower():
-                                unsafe_pids.append(pid)
-        elif sys.platform.startswith("linux"):
-            proc_root = Path("/proc")
-            if proc_root.is_dir():
-                for entry in proc_root.iterdir():
-                    if not entry.name.isdigit():
-                        continue
-                    try:
-                        cmdline = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
-                    except Exception:
-                        continue
-                    low = cmdline.lower()
-                    if any(b in low for b in ("chrome", "chromium", "msedge")) and target_marker in low:
-                        pid = int(entry.name)
-                        matched_pids.append(pid)
-                        if "--no-sandbox" in low:
-                            unsafe_pids.append(pid)
-        else:
-            # macOS / BSD
-            proc = subprocess.run(["ps", "-eo", "pid,command"], capture_output=True, text=True, timeout=8)
-            for line in (proc.stdout or "").splitlines():
-                low = line.lower()
-                if any(b in low for b in ("chrome", "chromium", "msedge")) and target_marker in low:
-                    parts = line.strip().split(None, 1)
-                    if parts and parts[0].isdigit():
-                        pid = int(parts[0])
-                        matched_pids.append(pid)
-                        if "--no-sandbox" in low:
-                            unsafe_pids.append(pid)
+        all_procs = _collect_all_processes()
+        by_pid: dict[int, str] = {}
+        children: dict[int, list[int]] = {}
+        root_pids: list[int] = []
+
+        for pid, ppid, cmdline in all_procs:
+            by_pid[pid] = cmdline
+            children.setdefault(ppid, []).append(pid)
+            norm_cmd = cmdline.replace("\\", "/").replace('"', "").lower()
+            if any(b in norm_cmd for b in ("chrome", "chromium", "msedge")) and target_marker in norm_cmd:
+                root_pids.append(pid)
+
+        # Traverse full descendant PID tree of every matched root browser PID
+        visited: set[int] = set()
+        stack = list(root_pids)
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            matched_pids.append(cur)
+            if _has_unsafe_sandbox_flag(by_pid.get(cur, "")):
+                unsafe_pids.append(cur)
+            for ch in children.get(cur, []):
+                if ch not in visited:
+                    stack.append(ch)
     except Exception as exc:
+        # Fail closed whenever process audit errors (especially when browser/profile is active)
         return {
-            "ok": True,
+            "ok": False,
             "platform": sys.platform,
             "matched_pids": matched_pids,
             "unsafe_pids": unsafe_pids,
-            "warning": str(exc),
+            "browser_active": bool(browser_active or profile_is_locked),
+            "error": str(exc),
         }
 
     return {
         "ok": len(unsafe_pids) == 0,
         "platform": sys.platform,
-        "matched_pids": matched_pids,
-        "unsafe_pids": unsafe_pids,
+        "matched_pids": sorted(matched_pids),
+        "unsafe_pids": sorted(unsafe_pids),
     }
+
+
+class _Win32BrowserJob:
+    """Win32 Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so crashed servers never leave Ghost Chrome zombies."""
+
+    def __init__(self) -> None:
+        self._handle: int = 0
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            k32 = ctypes.windll.kernel32
+            k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+            k32.SetInformationJobObject.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+
+            hjob = k32.CreateJobObjectW(None, None)
+            if not hjob:
+                return
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = k32.SetInformationJobObject(hjob, 9, ctypes.byref(info), ctypes.sizeof(info))
+            if not ok:
+                k32.CloseHandle(hjob)
+                return
+            self._handle = int(hjob)
+        except Exception:
+            self._handle = 0
+
+    def assign_pid(self, pid: int) -> bool:
+        if sys.platform != "win32" or not self._handle or pid <= 0:
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            k32 = ctypes.windll.kernel32
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            k32.AssignProcessToJobObject.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+
+            PROCESS_SET_QUOTA = 0x0100
+            PROCESS_TERMINATE = 0x0001
+            hproc = k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(pid))
+            if not hproc:
+                return False
+            try:
+                return bool(k32.AssignProcessToJobObject(wintypes.HANDLE(self._handle), hproc))
+            finally:
+                k32.CloseHandle(hproc)
+        except Exception:
+            return False
+
+    def close(self) -> None:
+        if sys.platform != "win32" or not self._handle:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            k32 = ctypes.windll.kernel32
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            k32.CloseHandle(wintypes.HANDLE(self._handle))
+        except Exception:
+            pass
+        self._handle = 0
+
+
+def _get_win32_user32() -> Any:
+    """Return ctypes.windll.user32 with explicit x64-safe argtypes and restype declarations."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    LONG_PTR = ctypes.c_ssize_t
+
+    if ctypes.sizeof(ctypes.c_void_p) == 8:
+        user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongPtrW.restype = LONG_PTR
+        user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, LONG_PTR]
+        user32.SetWindowLongPtrW.restype = LONG_PTR
+    else:
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetWindowLongW.restype = LONG_PTR
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, LONG_PTR]
+        user32.SetWindowLongW.restype = LONG_PTR
+
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetLayeredWindowAttributes.argtypes = [wintypes.HWND, wintypes.COLORREF, ctypes.c_ubyte, wintypes.DWORD]
+    user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.EnumWindows.argtypes = [ctypes.c_void_p, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    return user32
+
+
+def _get_win_exstyle(user32: Any, hwnd: int, gwl_exstyle: int) -> int:
+    import ctypes
+
+    if ctypes.sizeof(ctypes.c_void_p) == 8:
+        return int(user32.GetWindowLongPtrW(hwnd, gwl_exstyle))
+    return int(user32.GetWindowLongW(hwnd, gwl_exstyle))
+
+
+def _set_win_exstyle(user32: Any, hwnd: int, gwl_exstyle: int, val: int) -> int:
+    import ctypes
+
+    if ctypes.sizeof(ctypes.c_void_p) == 8:
+        return int(user32.SetWindowLongPtrW(hwnd, gwl_exstyle, val))
+    return int(user32.SetWindowLongW(hwnd, gwl_exstyle, val))
 
 
 def _list_win32_browser_procs() -> list[dict[str, Any]]:
@@ -326,14 +714,14 @@ def _find_pid_tree_hwnds(root_pid: int, *, profile_dir: Path | None = None) -> l
                     pids.add(ch)
                     stack.append(ch)
 
-        user32 = ctypes.windll.user32
+        user32 = _get_win32_user32()
         hwnds: list[int] = []
 
         @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         def _enum_cb(hwnd: int, _lparam: int) -> bool:
             pid = wintypes.DWORD(0)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if pid.value in pids and user32.GetWindow(hwnd, 4) == 0:
+            if pid.value in pids and not user32.GetWindow(hwnd, 4):
                 cls_buf = ctypes.create_unicode_buffer(128)
                 user32.GetClassNameW(hwnd, cls_buf, 128)
                 if cls_buf.value.startswith("Chrome_WidgetWin"):
@@ -352,9 +740,7 @@ def ghost_hide_chrome_windows(root_pid: int, *, profile_dir: Path | None = None)
     if sys.platform != "win32" or not root_pid:
         return 0
     try:
-        import ctypes
-
-        user32 = ctypes.windll.user32
+        user32 = _get_win32_user32()
         hwnds = _find_pid_tree_hwnds(root_pid, profile_dir=profile_dir)
         GWL_EXSTYLE = -20
         WS_EX_TRANSPARENT = 0x00000020
@@ -372,11 +758,11 @@ def ghost_hide_chrome_windows(root_pid: int, *, profile_dir: Path | None = None)
         SW_SHOWNOACTIVATE = 4
         count = 0
         for hwnd in hwnds:
-            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            ex = _get_win_exstyle(user32, hwnd, GWL_EXSTYLE)
             new_ex = (ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & (~WS_EX_APPWINDOW)
             if new_ex != ex:
                 user32.ShowWindow(hwnd, SW_HIDE)
-                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
+                _set_win_exstyle(user32, hwnd, GWL_EXSTYLE, new_ex)
             user32.SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA)
             user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
             user32.SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)
@@ -387,17 +773,16 @@ def ghost_hide_chrome_windows(root_pid: int, *, profile_dir: Path | None = None)
 
 
 def show_chrome_windows(root_pid: int, *, profile_dir: Path | None = None) -> int:
-    """Restore alpha=255, taskbar icon, and foreground focus strictly for isolated Chrome windows."""
+    """Restore opaque window (strip WS_EX_LAYERED), restore WS_EX_APPWINDOW taskbar icon, and foreground focus."""
     if sys.platform != "win32" or not root_pid:
         return 0
     try:
-        import ctypes
-
-        user32 = ctypes.windll.user32
+        user32 = _get_win32_user32()
         hwnds = _find_pid_tree_hwnds(root_pid, profile_dir=profile_dir)
         GWL_EXSTYLE = -20
         WS_EX_TRANSPARENT = 0x00000020
         WS_EX_TOOLWINDOW = 0x00000080
+        WS_EX_APPWINDOW = 0x00040000
         WS_EX_LAYERED = 0x00080000
         WS_EX_NOACTIVATE = 0x08000000
         LWA_ALPHA = 0x00000002
@@ -410,13 +795,14 @@ def show_chrome_windows(root_pid: int, *, profile_dir: Path | None = None) -> in
         SW_RESTORE = 9
         count = 0
         for hwnd in hwnds:
-            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            if ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW):
-                user32.ShowWindow(hwnd, SW_HIDE)
-                new_ex = ex & (~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW))
-                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_ex)
+            ex = _get_win_exstyle(user32, hwnd, GWL_EXSTYLE)
             if ex & WS_EX_LAYERED:
                 user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+            strip_mask = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            new_ex = (ex & (~strip_mask)) | WS_EX_APPWINDOW
+            if new_ex != ex:
+                user32.ShowWindow(hwnd, SW_HIDE)
+                _set_win_exstyle(user32, hwnd, GWL_EXSTYLE, new_ex)
             if user32.IsIconic(hwnd):
                 user32.ShowWindow(hwnd, SW_RESTORE)
             else:
@@ -451,17 +837,19 @@ class NeonStudioWorker:
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.state_dir = Path(state_dir).resolve() if state_dir is not None else default_state_dir()
-        self.profile_dir = (
+        raw_profile = (
             Path(profile_dir).expanduser().resolve()
             if profile_dir is not None
             else (self.state_dir / "chrome-profile")
         )
+        self.profile_dir = validate_profile_dir(raw_profile)
         self.sessions_dir = self.state_dir / "sessions"
         self.swarms_dir = self.state_dir / "swarms"
         self.uploads_dir = self.state_dir / "uploads"
         self.bundles_dir = self.state_dir / "tool-bundles"
         self.settings_path = self.state_dir / "settings.json"
         self.debug_log_path = self.state_dir / "worker_debug.jsonl"
+        self.max_upload_dir_bytes = MAX_UPLOAD_DIR_BYTES
 
         self.max_parallel = max(1, min(int(max_parallel), 4))
         self._locked_ro = default_role.lower() in ("auditor", "ro", "readonly")
@@ -494,6 +882,8 @@ class NeonStudioWorker:
         self._loop_thread: threading.Thread | None = None
         self._semaphore: asyncio.Semaphore | None = None
         self._send_input_lock: asyncio.Lock | None = None
+        self._browser_lock: asyncio.Lock | None = None
+        self._browser_job: _Win32BrowserJob | None = None
         self._playwright: Any = None
         self._browser_ctx: Any = None
         self._browser_pid: int = 0
@@ -530,6 +920,25 @@ class NeonStudioWorker:
     async def _init_async(self) -> None:
         self._semaphore = asyncio.Semaphore(self.max_parallel)
         self._send_input_lock = asyncio.Lock()
+        self._browser_lock = asyncio.Lock()
+
+    def _attach_task_done_callback(self, task: asyncio.Task[Any], label: str) -> None:
+        def _on_done(t: asyncio.Task[Any]) -> None:
+            if t.cancelled():
+                return
+            try:
+                exc = t.exception()
+            except Exception:
+                return
+            if exc is not None:
+                self._append_worker_debug(
+                    "background_task_error",
+                    label=label,
+                    error_type=type(exc).__name__,
+                    error=redact_secrets(str(exc))[:300],
+                )
+
+        task.add_done_callback(_on_done)
 
     def stop(self) -> None:
         if not self._started:
@@ -541,6 +950,12 @@ class NeonStudioWorker:
         except Exception:
             pass
         try:
+            if self._browser_job is not None:
+                self._browser_job.close()
+                self._browser_job = None
+        except Exception:
+            pass
+        try:
             self._loop.call_soon_threadsafe(self._loop.stop)
         except Exception:
             pass
@@ -548,17 +963,65 @@ class NeonStudioWorker:
             self._loop_thread.join(timeout=5)
 
     @staticmethod
-    def _profile_locked(profile_dir: Path) -> bool:
-        lock = profile_dir / "lockfile"
-        if not lock.exists():
+    def _is_pid_alive(pid: int) -> bool:
+        if pid <= 0:
             return False
-        try:
-            with lock.open("a"):
-                return False
-        except PermissionError:
+        if pid == os.getpid():
             return True
-        except Exception:
+        if sys.platform != "win32":
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            except OSError:
+                return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            k32 = ctypes.windll.kernel32
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if h:
+                k32.CloseHandle(h)
+                return True
             return False
+        except Exception:
+            return True
+
+    @classmethod
+    def _profile_locked(cls, profile_dir: Path) -> bool:
+        # 1. Windows Chromium lockfile
+        lock = profile_dir / "lockfile"
+        if lock.exists():
+            try:
+                with lock.open("a"):
+                    pass
+            except PermissionError:
+                return True
+            except OSError:
+                return True
+
+        # 2. POSIX Chromium SingletonLock symlink (target: "<hostname>-<pid>")
+        singleton = profile_dir / "SingletonLock"
+        if singleton.is_symlink():
+            try:
+                target = os.readlink(singleton)
+                m = re.search(r"-(\d+)$", target)
+                if m:
+                    return cls._is_pid_alive(int(m.group(1)))
+                return True
+            except OSError:
+                return True
+        if singleton.exists():
+            return True
+        return False
 
     @classmethod
     def mark_clean_exit(cls, profile_dir: Path, wait_s: float = 8.0) -> bool:
@@ -578,9 +1041,7 @@ class NeonStudioWorker:
                 return True
             prof["exit_type"] = "Normal"
             prof["exited_cleanly"] = True
-            tmp = pref.with_name(f"Preferences.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-            os.replace(tmp, pref)
+            _atomic_write_text(pref, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
             return True
         except Exception:
             return False
@@ -590,7 +1051,8 @@ class NeonStudioWorker:
         self._pages.clear()
         self._page_modes.clear()
         self._usage_page = None
-        self._browser_pid = 0
+        with self._lock:
+            self._browser_pid = 0
         if self._browser_ctx is not None:
             try:
                 await self._browser_ctx.close()
@@ -603,6 +1065,12 @@ class NeonStudioWorker:
             except Exception:
                 pass
             self._playwright = None
+        if self._browser_job is not None:
+            try:
+                self._browser_job.close()
+            except Exception:
+                pass
+            self._browser_job = None
         if was_open:
             try:
                 await asyncio.to_thread(self.mark_clean_exit, self.profile_dir)
@@ -682,8 +1150,9 @@ class NeonStudioWorker:
 
     def _save_settings_to_disk(self) -> None:
         try:
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            self.settings_path.write_text(json.dumps(self._prefs, ensure_ascii=False, indent=2), encoding="utf-8")
+            with self._lock:
+                payload = json.dumps(self._prefs, ensure_ascii=False, indent=2)
+            _atomic_write_text(self.settings_path, payload)
         except Exception:
             pass
 
@@ -721,9 +1190,12 @@ class NeonStudioWorker:
 
     def has_profile_session_cookies(self) -> bool:
         """Metadata-only check (zero cookie values read) for first-run onboarding status."""
-        if self.driver_fn is not None or self._signed_in:
+        with self._lock:
+            signed_in = self._signed_in
+            signin_required = self._signin_required
+        if self.driver_fn is not None or signed_in:
             return True
-        if self._signin_required:
+        if signin_required:
             return False
         for rel in ("Default/Network/Cookies", "Default/Cookies", "Network/Cookies", "Cookies"):
             cand = self.profile_dir / rel
@@ -738,28 +1210,80 @@ class NeonStudioWorker:
         with self._lock:
             busy = [sid for sid, s in self._sessions.items() if s.get("status") == "running"]
             prefs = dict(self._prefs)
+            browser_visible = self._user_shown_browser
+            signin_required = self._signin_required
         if self._locked_ro:
             prefs["role"] = "auditor"
+        brake_fn = getattr(self.tokenhealth, "is_auto_brake_active", None)
+        auto_brake = brake_fn(85.0) if callable(brake_fn) else {"active": False, "pct": 0.0, "threshold": 85.0, "reason": ""}
         return {
             **prefs,
             "locked_ro": self._locked_ro,
             "max_parallel": self.max_parallel,
             "busy_sessions": busy,
             "browser_running": self._browser_ctx is not None,
-            "browser_visible": self._user_shown_browser,
-            "signin_required": self._signin_required,
+            "browser_visible": browser_visible,
+            "ghost_mode_supported": _is_ghost_mode_supported(),
+            "signin_required": signin_required,
             "onboarding_needed": not self.has_profile_session_cookies(),
+            "auto_brake": auto_brake,
             "pending_go": self.go_broker.list_pending(),
         }
 
-    def save_upload(self, filename: str, raw_bytes: bytes) -> dict[str, Any]:
+    def _evict_uploads_lru(self, incoming_bytes: int) -> None:
+        """Enforce total uploads directory quota using oldest-mtime LRU eviction."""
+        if not self.uploads_dir.is_dir():
+            return
+        entries: list[tuple[float, int, Path]] = []
+        total = 0
+        for p in self.uploads_dir.iterdir():
+            if not p.is_file():
+                continue
+            try:
+                st = p.stat()
+                entries.append((st.st_mtime, st.st_size, p))
+                total += st.st_size
+            except OSError:
+                continue
+        entries.sort(key=lambda x: x[0])
+        budget = max(0, int(self.max_upload_dir_bytes) - incoming_bytes)
+        for _mtime, size, path in entries:
+            if total <= budget:
+                break
+            try:
+                path.unlink(missing_ok=True)
+                total -= size
+            except OSError:
+                continue
+
+    def save_upload(self, filename: str, raw_bytes: bytes, *, content_type: str | None = None) -> dict[str, Any]:
         if len(raw_bytes) > 12 * 1024 * 1024:
             raise ValueError("File exceeds 12 MB upload limit.")
         base_name = Path(filename or "upload.png").name
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", base_name)[:80] or "upload.png"
+        ext = Path(safe_name).suffix.lower()
+        if ext not in ALLOWED_UPLOAD_EXTENSIONS:
+            raise ValueError(f"Unsupported upload file extension: {ext or '(none)'!r}")
+        if content_type:
+            ct_clean = content_type.split(";", 1)[0].strip().lower()
+            if ct_clean and not (
+                ct_clean in ALLOWED_UPLOAD_MIME_EXACT
+                or any(ct_clean.startswith(pref) for pref in ALLOWED_UPLOAD_MIME_PREFIXES)
+            ):
+                raise ValueError(f"Unsupported upload MIME type: {ct_clean!r}")
+        # Fail-closed secret scan on text uploads BEFORE writing to disk
+        is_text_ext = ext in TEXT_UPLOAD_EXTENSIONS
+        if is_text_ext or (content_type and content_type.lower().startswith("text/")):
+            try:
+                decoded = raw_bytes.decode("utf-8", errors="replace")
+            except Exception:
+                decoded = ""
+            if decoded:
+                assert_no_secrets(decoded, context=f"upload:{safe_name}")
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        self._evict_uploads_lru(len(raw_bytes))
         stored = f"{uuid.uuid4().hex[:8]}-{safe_name}"
-        (self.uploads_dir / stored).write_bytes(raw_bytes)
+        _atomic_write_bytes(self.uploads_dir / stored, raw_bytes)
         return {"ok": True, "stored_name": stored, "filename": safe_name, "bytes": len(raw_bytes)}
 
     def resolve_upload_paths(self, stored_names: list[str] | None) -> list[str]:
@@ -795,9 +1319,12 @@ class NeonStudioWorker:
                 continue
 
     def _persist_session(self, session: dict[str, Any]) -> None:
-        self.sessions_dir.mkdir(parents=True, exist_ok=True)
         path = self.sessions_dir / f"{session['id']}.json"
-        path.write_text(json.dumps(session, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_text(path, json.dumps(session, ensure_ascii=False, indent=2))
+
+    def _persist_session_payload(self, session_id: str, serialized: str) -> None:
+        path = self.sessions_dir / f"{session_id}.json"
+        _atomic_write_text(path, serialized)
 
     def create_session(
         self,
@@ -919,13 +1446,26 @@ class NeonStudioWorker:
 
     def hide_browser(self) -> dict[str, Any]:
         if self.driver_fn is not None:
-            return {"ok": True, "mode": "mock", "hidden_windows": 0}
-        self._user_shown_browser = False
-        pid = self._browser_pid or _find_profile_root_pid(self.profile_dir)
-        self._browser_pid = pid
+            return {"ok": True, "mode": "mock", "hidden_windows": 0, "ghost_mode_supported": _is_ghost_mode_supported()}
+        if not _is_ghost_mode_supported():
+            return {
+                "ok": True,
+                "visible": True,
+                "hidden_windows": 0,
+                "ghost_mode_supported": False,
+                "message": "Ghost mode is Windows-only; browser remains a normal desktop window on this platform.",
+            }
+        with self._lock:
+            self._user_shown_browser = False
+            pid = self._browser_pid
+        pid = pid or _find_profile_root_pid(self.profile_dir)
+        with self._lock:
+            self._browser_pid = pid
         hidden = ghost_hide_chrome_windows(pid, profile_dir=self.profile_dir) if pid else 0
-        self.emit_event({"type": "browser_visibility", "visible": False, "hidden_windows": hidden})
-        return {"ok": True, "visible": False, "hidden_windows": hidden}
+        self.emit_event(
+            {"type": "browser_visibility", "visible": False, "hidden_windows": hidden, "ghost_mode_supported": True}
+        )
+        return {"ok": True, "visible": False, "hidden_windows": hidden, "ghost_mode_supported": True}
 
     async def _watch_signin_and_autohide(self, page: Any) -> None:
         deadline = time.monotonic() + 300.0
@@ -940,18 +1480,27 @@ class NeonStudioWorker:
                 if await detect_signin_required(page):
                     continue
                 if await self._async_find_visible_editor(page) is not None:
-                    self._signed_in = True
-                    self._signin_required = False
-                    self._user_shown_browser = False
-                    pid = self._browser_pid or await asyncio.to_thread(_find_profile_root_pid, self.profile_dir)
-                    self._browser_pid = pid
-                    if pid:
-                        await asyncio.to_thread(ghost_hide_chrome_windows, pid, profile_dir=self.profile_dir)
+                    ghost_ok = _is_ghost_mode_supported()
+                    with self._lock:
+                        self._signed_in = True
+                        self._signin_required = False
+                        self._user_shown_browser = not ghost_ok
+                        pid = self._browser_pid
+                    if ghost_ok:
+                        pid = pid or await asyncio.to_thread(_find_profile_root_pid, self.profile_dir)
+                        with self._lock:
+                            self._browser_pid = pid
+                        if pid:
+                            await asyncio.to_thread(ghost_hide_chrome_windows, pid, profile_dir=self.profile_dir)
+                        msg = "Signed in to Google Gemini! Isolated browser automatically hidden in ghost mode."
+                    else:
+                        msg = "Signed in to Google Gemini! Isolated browser session is ready (ghost mode is Windows-only)."
                     self.emit_event(
                         {
                             "type": "signin_completed",
                             "signed_in": True,
-                            "message": "Signed in to Google Gemini! Isolated browser automatically hidden in ghost mode.",
+                            "ghost_mode_supported": ghost_ok,
+                            "message": msg,
                         }
                     )
                     return
@@ -961,7 +1510,8 @@ class NeonStudioWorker:
             return
 
     async def _open_login_browser_async(self, *, auto_hide_when_signed_in: bool = True) -> dict[str, Any]:
-        self._user_shown_browser = True
+        with self._lock:
+            self._user_shown_browser = True
         ctx = await self._ensure_browser_context(start_hidden=False)
         owned = {self._usage_page} if self._usage_page is not None else set()
         page = None
@@ -974,27 +1524,36 @@ class NeonStudioWorker:
         if not (page.url or "").startswith("https://gemini.google.com/"):
             await page.goto(GEMINI_APP_URL, wait_until="domcontentloaded", timeout=30000)
 
-        pid = self._browser_pid or await asyncio.to_thread(_find_profile_root_pid, self.profile_dir)
-        self._browser_pid = pid
-        if pid:
-            await asyncio.to_thread(show_chrome_windows, pid, profile_dir=self.profile_dir)
+        ghost_ok = _is_ghost_mode_supported()
+        with self._lock:
+            pid = self._browser_pid
+        if ghost_ok:
+            pid = pid or await asyncio.to_thread(_find_profile_root_pid, self.profile_dir)
+            with self._lock:
+                self._browser_pid = pid
+            if pid:
+                await asyncio.to_thread(show_chrome_windows, pid, profile_dir=self.profile_dir)
         try:
             await page.bring_to_front()
         except Exception:
             pass
 
         needs_signin = await detect_signin_required(page)
-        self._signin_required = needs_signin
+        with self._lock:
+            self._signin_required = needs_signin
         if not needs_signin:
-            self._signed_in = True
-            if auto_hide_when_signed_in:
-                self._user_shown_browser = False
+            with self._lock:
+                self._signed_in = True
+            if auto_hide_when_signed_in and ghost_ok:
+                with self._lock:
+                    self._user_shown_browser = False
                 if pid:
                     await asyncio.to_thread(ghost_hide_chrome_windows, pid, profile_dir=self.profile_dir)
                 self.emit_event(
                     {
                         "type": "signin_completed",
                         "signed_in": True,
+                        "ghost_mode_supported": True,
                         "message": "Google Gemini session is signed in and ready (ghost mode active).",
                     }
                 )
@@ -1003,65 +1562,129 @@ class NeonStudioWorker:
                     "url": page.url,
                     "signin_required": False,
                     "visible": False,
+                    "ghost_mode_supported": True,
                     "message": "Already signed in to Google Gemini! Isolated browser hidden in ghost mode.",
+                }
+            if auto_hide_when_signed_in and not ghost_ok:
+                self.emit_event(
+                    {
+                        "type": "signin_completed",
+                        "signed_in": True,
+                        "ghost_mode_supported": False,
+                        "message": "Google Gemini session is signed in and ready (ghost mode is Windows-only).",
+                    }
+                )
+                return {
+                    "ok": True,
+                    "url": page.url,
+                    "signin_required": False,
+                    "visible": True,
+                    "ghost_mode_supported": False,
+                    "message": "Already signed in to Google Gemini! Browser window remains visible (ghost mode is Windows-only).",
                 }
             return {
                 "ok": True,
                 "url": page.url,
                 "signin_required": False,
                 "visible": True,
+                "ghost_mode_supported": ghost_ok,
                 "message": "Showing isolated Neon Studio Chromium window.",
             }
 
         if auto_hide_when_signed_in:
             if self._signin_watch_task is None or self._signin_watch_task.done():
                 self._signin_watch_task = asyncio.create_task(self._watch_signin_and_autohide(page))
+                self._attach_task_done_callback(self._signin_watch_task, "signin_watch")
 
         return {
             "ok": True,
             "url": page.url,
             "signin_required": True,
             "visible": True,
+            "ghost_mode_supported": ghost_ok,
             "message": (
                 "Opened isolated Neon Studio browser. Sign in to Google Gemini once — "
-                "the window hides automatically as soon as you're signed in!"
+                + (
+                    "the window hides automatically as soon as you're signed in!"
+                    if ghost_ok
+                    else "the session activates automatically once you're signed in (ghost mode is Windows-only)."
+                )
             ),
         }
 
     async def _ensure_browser_context(self, *, start_hidden: bool = True) -> Any:
-        if self._browser_ctx is not None:
-            try:
-                _ = self._browser_ctx.pages
-                return self._browser_ctx
-            except Exception:
-                await self._close_browser_async()
-        from playwright.async_api import async_playwright
+        if self._browser_lock is None:
+            self._browser_lock = asyncio.Lock()
+        async with self._browser_lock:
+            if self._browser_ctx is not None:
+                try:
+                    _ = self._browser_ctx.pages
+                    return self._browser_ctx
+                except Exception:
+                    await self._close_browser_async()
 
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
-        self._playwright = await async_playwright().start()
-        executable = detect_browser_executable()
-        launch_kwargs: dict[str, Any] = {
-            "user_data_dir": str(self.profile_dir),
-            "headless": False,
-            "viewport": {"width": 1280, "height": 900},
-            "chromium_sandbox": True,
-            "ignore_default_args": list(_HARDENED_IGNORE_DEFAULT_ARGS),
-            "args": list(_HARDENED_LAUNCH_ARGS),
-        }
-        if executable:
-            launch_kwargs["executable_path"] = executable
-        self._browser_ctx = await self._playwright.chromium.launch_persistent_context(**launch_kwargs)
-        if sys.platform == "win32":
-            pid = await asyncio.to_thread(_find_profile_root_pid, self.profile_dir)
-            self._browser_pid = pid
-            if pid and start_hidden and not self._user_shown_browser:
-                await asyncio.to_thread(ghost_hide_chrome_windows, pid, profile_dir=self.profile_dir)
-        return self._browser_ctx
+            validate_profile_dir(self.profile_dir)
+            if sys.platform.startswith("linux") and not (
+                os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+            ):
+                raise RuntimeError(
+                    "Headless Linux detected (neither DISPLAY nor WAYLAND_DISPLAY is set). "
+                    "Neon Studio requires a graphical desktop display (or Xvfb) to run Chromium for Web Gemini."
+                )
+
+            from playwright.async_api import async_playwright
+
+            self.profile_dir.mkdir(parents=True, exist_ok=True)
+            self._playwright = await async_playwright().start()
+            executable = detect_browser_executable()
+            launch_kwargs: dict[str, Any] = {
+                "user_data_dir": str(self.profile_dir),
+                "headless": False,
+                "viewport": {"width": 1280, "height": 900},
+                "chromium_sandbox": True,
+                "ignore_default_args": list(_HARDENED_IGNORE_DEFAULT_ARGS),
+                "args": list(_HARDENED_LAUNCH_ARGS),
+            }
+            if executable:
+                launch_kwargs["executable_path"] = executable
+            self._browser_ctx = await self._playwright.chromium.launch_persistent_context(**launch_kwargs)
+
+            if sys.platform == "win32":
+                pid = await asyncio.to_thread(_find_profile_root_pid, self.profile_dir)
+                with self._lock:
+                    self._browser_pid = pid
+                    shown = self._user_shown_browser
+                if pid:
+                    if self._browser_job is None:
+                        self._browser_job = _Win32BrowserJob()
+                    self._browser_job.assign_pid(pid)
+                    if start_hidden and not shown:
+                        await asyncio.to_thread(ghost_hide_chrome_windows, pid, profile_dir=self.profile_dir)
+
+            # Fail-closed sandbox audit immediately after browser launch
+            sandbox = await asyncio.to_thread(audit_chrome_sandbox, self.profile_dir, browser_active=True)
+            if not sandbox.get("ok"):
+                await self._close_browser_async()
+                raise RuntimeError(f"Fail-closed Chromium sandbox audit failed at launch: {sandbox}")
+            return self._browser_ctx
+
+    def _is_context_alive(self) -> bool:
+        ctx = self._browser_ctx
+        if ctx is None:
+            return False
+        try:
+            _ = ctx.pages
+            return True
+        except Exception:
+            return False
 
     async def _get_or_create_page(self, session_id: str, desired_url: str = "") -> Any:
         target_url = desired_url if VALID_CHAT_URL_RE.match(desired_url or "") else GEMINI_APP_URL
         for attempt in range(2):
-            ctx = await self._ensure_browser_context(start_hidden=not self._user_shown_browser)
+            with self._lock:
+                shown = self._user_shown_browser
+            ctx = await self._ensure_browser_context(start_hidden=not shown)
+            created_via_new_page = False
             try:
                 page = self._pages.get(session_id)
                 if page is not None:
@@ -1088,7 +1711,9 @@ class NeonStudioWorker:
                             except Exception:
                                 continue
                     if page is None:
+                        created_via_new_page = True
                         page = await ctx.new_page()
+                        created_via_new_page = False
                     self._pages[session_id] = page
 
                 cur_url = getattr(page, "url", "") or ""
@@ -1098,14 +1723,26 @@ class NeonStudioWorker:
                     self._page_modes.pop(session_id, None)
                     await page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
-                if sys.platform == "win32" and not self._user_shown_browser and self._browser_pid:
-                    await asyncio.to_thread(ghost_hide_chrome_windows, self._browser_pid, profile_dir=self.profile_dir)
+                with self._lock:
+                    pid = self._browser_pid
+                    shown_now = self._user_shown_browser
+                if sys.platform == "win32" and not shown_now and pid:
+                    await asyncio.to_thread(ghost_hide_chrome_windows, pid, profile_dir=self.profile_dir)
                 return page
             except Exception as exc:
                 self._pages.pop(session_id, None)
                 self._page_modes.pop(session_id, None)
-                if attempt == 0 and ("closed" in str(exc).lower() or "targetclosed" in type(exc).__name__.lower()):
-                    await self._close_browser_async()
+                low_exc = str(exc).lower()
+                is_closed_err = "closed" in low_exc or "targetclosed" in type(exc).__name__.lower()
+                if attempt == 0 and is_closed_err:
+                    context_fatal = (
+                        created_via_new_page
+                        or "context" in low_exc
+                        or "browser" in low_exc
+                        or not self._is_context_alive()
+                    )
+                    if context_fatal:
+                        await self._close_browser_async()
                     continue
                 raise
         raise RuntimeError("Failed to open isolated Chromium session tab.")
@@ -1651,15 +2288,22 @@ class NeonStudioWorker:
             except Exception as exc:
                 self._pages.pop(session_id, None)
                 self._page_modes.pop(session_id, None)
-                if target_attempt == 0 and ("closed" in str(exc).lower() or "targetclosed" in type(exc).__name__.lower()):
+                low_exc = str(exc).lower()
+                if target_attempt == 0 and ("closed" in low_exc or "targetclosed" in type(exc).__name__.lower()):
+                    context_fatal = "context" in low_exc or "browser" in low_exc or not self._is_context_alive()
                     self.emit_event(
                         {
                             "type": "browser_recover",
                             "session_id": session_id,
-                            "message": "Browser tab closed unexpectedly — relaunching and retrying...",
+                            "message": (
+                                "Browser context closed unexpectedly — relaunching and retrying..."
+                                if context_fatal
+                                else "Session tab closed unexpectedly — reopening tab without disrupting parallel sessions..."
+                            ),
                         }
                     )
-                    await self._close_browser_async()
+                    if context_fatal:
+                        await self._close_browser_async()
                     continue
                 raise
         raise RuntimeError("Failed to send prompt to Web Gemini after tab recovery.")
@@ -1734,6 +2378,7 @@ class NeonStudioWorker:
     ) -> None:
         task = asyncio.create_task(self._run_turn(session_id, turn_id, user_message, attachments=attachments))
         self._active_tasks[session_id] = task
+        self._attach_task_done_callback(task, f"turn:{session_id}")
 
     def cancel_session(self, session_id: str) -> dict[str, Any]:
         cancelled_go = self.go_broker.cancel_session(session_id)
@@ -1850,13 +2495,16 @@ class NeonStudioWorker:
                         session["chat_url"] = cand_url
                         if not is_swarm:
                             session["bootstrapped_role"] = role
+                        serialized_sess: str | None = None
                         with self._lock:
                             s_live = self._sessions.get(session_id)
                             if s_live is not None:
                                 s_live["chat_url"] = cand_url
                                 if not is_swarm:
                                     s_live["bootstrapped_role"] = role
-                                self._persist_session(s_live)
+                                serialized_sess = json.dumps(s_live, ensure_ascii=False, indent=2)
+                        if serialized_sess is not None:
+                            await asyncio.to_thread(self._persist_session_payload, session_id, serialized_sess)
 
                     if not has_real_reply:
                         if empty_retries < 1:
@@ -1956,6 +2604,7 @@ class NeonStudioWorker:
                 else:
                     final_reply = clean_studio_reply(redact_secrets(reply)) or redact_secrets(reply)
 
+                serialized_done: str | None = None
                 with self._lock:
                     s = self._sessions.get(session_id)
                     if s:
@@ -1969,7 +2618,9 @@ class NeonStudioWorker:
                         )
                         s["status"] = "idle"
                         s["updated_utc"] = utc_now()
-                        self._persist_session(s)
+                        serialized_done = json.dumps(s, ensure_ascii=False, indent=2)
+                if serialized_done is not None:
+                    await asyncio.to_thread(self._persist_session_payload, session_id, serialized_done)
 
                 self.emit_event(
                     {
@@ -1982,21 +2633,30 @@ class NeonStudioWorker:
                 )
         except asyncio.CancelledError:
             status = "cancelled"
+            serialized_cancel: str | None = None
             with self._lock:
                 if session_id in self._sessions:
                     self._sessions[session_id]["status"] = "idle"
-                    self._persist_session(self._sessions[session_id])
+                    serialized_cancel = json.dumps(self._sessions[session_id], ensure_ascii=False, indent=2)
+            if serialized_cancel is not None:
+                try:
+                    await asyncio.to_thread(self._persist_session_payload, session_id, serialized_cancel)
+                except Exception:
+                    pass
             raise
         except Exception as exc:
             status = "error"
             err_msg = redact_secrets(str(exc))
+            serialized_err: str | None = None
             with self._lock:
                 if session_id in self._sessions:
                     self._sessions[session_id]["status"] = "idle"
                     self._sessions[session_id]["messages"].append(
                         {"role": "error", "content": err_msg, "ts_utc": utc_now()}
                     )
-                    self._persist_session(self._sessions[session_id])
+                    serialized_err = json.dumps(self._sessions[session_id], ensure_ascii=False, indent=2)
+            if serialized_err is not None:
+                await asyncio.to_thread(self._persist_session_payload, session_id, serialized_err)
             self.emit_event(
                 {
                     "type": "turn_error",
@@ -2009,18 +2669,22 @@ class NeonStudioWorker:
         finally:
             self._active_tasks.pop(session_id, None)
             with self._lock:
-                s_meta = self._sessions.get(session_id) or {}
-            self.tokenhealth.record_turn(
-                session_id=session_id,
-                model=s_meta.get("model", "gemini-4-neon"),
-                reasoning=s_meta.get("reasoning", "high"),
-                role=s_meta.get("role", self.default_role),
-                prompt_chars=len(user_message),
-                reply_chars=len(final_reply),
-                tool_calls_count=total_tool_calls,
-                duration_s=time.monotonic() - t0,
-                status=status,
-            )
+                s_meta = dict(self._sessions.get(session_id) or {})
+            try:
+                await asyncio.to_thread(
+                    self.tokenhealth.record_turn,
+                    session_id=session_id,
+                    model=s_meta.get("model", "gemini-4-neon"),
+                    reasoning=s_meta.get("reasoning", "high"),
+                    role=s_meta.get("role", self.default_role),
+                    prompt_chars=len(user_message),
+                    reply_chars=len(final_reply),
+                    tool_calls_count=total_tool_calls,
+                    duration_s=time.monotonic() - t0,
+                    status=status,
+                )
+            except Exception:
+                pass
 
         return {"status": status, "reply": final_reply, "verdict": final_verdict, "tool_calls": total_tool_calls}
 
@@ -2056,7 +2720,52 @@ class NeonStudioWorker:
 
     async def _schedule_swarm(self, **kwargs: Any) -> None:
         task = asyncio.create_task(self._run_swarm(**kwargs))
-        self._active_tasks[kwargs["swarm_id"]] = task
+        swarm_id = kwargs["swarm_id"]
+        self._active_tasks[swarm_id] = task
+        self._attach_task_done_callback(task, f"swarm:{swarm_id}")
+
+    def _check_swarm_auto_brake(self, swarm_id: str, stage: int | str) -> None:
+        brake_fn = getattr(self.tokenhealth, "is_auto_brake_active", None)
+        if not callable(brake_fn):
+            return
+        brake = brake_fn(85.0)
+        if isinstance(brake, dict) and brake.get("active"):
+            reason = str(
+                brake.get("reason")
+                or f"TokenHealth auto-brake triggered at {brake.get('pct')}% (>= {brake.get('threshold', 85)}%)"
+            )
+            self.emit_event(
+                {
+                    "type": "swarm_paused_quota",
+                    "swarm_id": swarm_id,
+                    "session_id": swarm_id,
+                    "stage": stage,
+                    "brake": brake,
+                    "message": f"Swarm {swarm_id} paused by TokenHealth 85% auto-brake: {reason}",
+                }
+            )
+            raise RuntimeError(f"TokenHealth auto-brake active: {reason}")
+
+    async def _cleanup_swarm_sessions(self, session_ids: list[str]) -> None:
+        for sid in session_ids:
+            try:
+                self.go_broker.cancel_session(sid)
+            except Exception:
+                pass
+            pg = self._pages.pop(sid, None)
+            self._page_modes.pop(sid, None)
+            if pg is not None:
+                try:
+                    if not pg.is_closed():
+                        await pg.close()
+                except Exception:
+                    pass
+            with self._lock:
+                self._sessions.pop(sid, None)
+            try:
+                await asyncio.to_thread((self.sessions_dir / f"{sid}.json").unlink, True)
+            except Exception:
+                pass
 
     async def _run_swarm(
         self,
@@ -2072,24 +2781,29 @@ class NeonStudioWorker:
         self.swarms_dir.mkdir(parents=True, exist_ok=True)
         recon_brief = ""
         rounds_log: list[dict[str, Any]] = []
+        temp_session_ids: list[str] = []
         final_verdict = "FAIL"
+        current_stage: int | str = 0
+        active_sid = swarm_id
 
         self.emit_event(
             {
                 "type": "swarm_started",
                 "swarm_id": swarm_id,
+                "session_id": swarm_id,
+                "stage": "started",
                 "goal": goal,
                 "stage0_tool": stage0_tool,
                 "max_rounds": max_rounds,
+                "message": f"Swarm {swarm_id} started ({max_rounds} max round(s), stage0={stage0_tool}).",
             }
         )
 
         try:
             # Stage 0: Optional Web Recon (Deep Research / Google Search)
             if stage0_tool in ("deep_research", "google_search"):
-                self.emit_event(
-                    {"type": "swarm_stage", "swarm_id": swarm_id, "stage": 0, "name": f"Web Recon ({stage0_tool})"}
-                )
+                current_stage = 0
+                self._check_swarm_auto_brake(swarm_id, current_stage)
                 recon_sess = self.create_session(
                     title=f"Swarm {swarm_id} — Stage 0 Recon",
                     role="auditor",
@@ -2097,69 +2811,99 @@ class NeonStudioWorker:
                     reasoning=reasoning,
                     web_tool=stage0_tool,
                 )
+                active_sid = recon_sess["id"]
+                temp_session_ids.append(active_sid)
+                self.emit_event(
+                    {
+                        "type": "swarm_stage",
+                        "swarm_id": swarm_id,
+                        "session_id": active_sid,
+                        "stage": 0,
+                        "name": f"Web Recon ({stage0_tool})",
+                        "message": f"Swarm {swarm_id} Stage 0: Web Recon ({stage0_tool}) starting...",
+                    }
+                )
                 recon_res = await self._run_turn(
-                    recon_sess["id"],
+                    active_sid,
                     f"{swarm_id}-s0",
                     build_swarm_stage0_recon_prompt(goal),
                     max_tool_rounds=1,
                     system_override="You are a technical web researcher. Return a concise brief with citations.",
                 )
+                if recon_res.get("status") == "error":
+                    raise RuntimeError(recon_res.get("reply") or "Stage 0 Web Recon failed")
                 recon_brief = recon_res.get("reply", "")
-                (self.swarms_dir / f"{swarm_id}_recon.md").write_text(recon_brief, encoding="utf-8")
+                await asyncio.to_thread(_atomic_write_text, self.swarms_dir / f"{swarm_id}_recon.md", recon_brief)
 
             prior_feedback = ""
             for rnd in range(1, max_rounds + 1):
                 # Stage 1: Executor (Gemini 4 Neon)
-                self.emit_event(
-                    {
-                        "type": "swarm_stage",
-                        "swarm_id": swarm_id,
-                        "stage": 1,
-                        "round": rnd,
-                        "name": f"Executor ({executor_model})",
-                    }
-                )
+                current_stage = 1
+                self._check_swarm_auto_brake(swarm_id, current_stage)
                 exec_sess = self.create_session(
                     title=f"Swarm {swarm_id} R{rnd} — Executor",
                     role="executor",
                     model=executor_model,
                     reasoning=reasoning,
                 )
-                exec_prompt = build_swarm_stage1_executor_prompt(
-                    self.workspace_root, goal, recon_brief=recon_brief, prior_feedback=prior_feedback
-                )
-                exec_res = await self._run_turn(
-                    exec_sess["id"],
-                    f"{swarm_id}-r{rnd}-s1",
-                    goal,
-                    system_override=exec_prompt,
-                )
-
-                # Stage 2: Independent Read-Only Auditor (Gemini 4 Carbon)
+                active_sid = exec_sess["id"]
+                temp_session_ids.append(active_sid)
                 self.emit_event(
                     {
                         "type": "swarm_stage",
                         "swarm_id": swarm_id,
-                        "stage": 2,
+                        "session_id": active_sid,
+                        "stage": 1,
                         "round": rnd,
-                        "name": f"RO Auditor ({auditor_model})",
+                        "name": f"Executor ({executor_model})",
+                        "message": f"Swarm {swarm_id} Round {rnd} Stage 1: Executor ({executor_model}) running...",
                     }
                 )
+                exec_prompt = build_swarm_stage1_executor_prompt(
+                    self.workspace_root, goal, recon_brief=recon_brief, prior_feedback=prior_feedback
+                )
+                exec_res = await self._run_turn(
+                    active_sid,
+                    f"{swarm_id}-r{rnd}-s1",
+                    goal,
+                    system_override=exec_prompt,
+                )
+                if exec_res.get("status") == "error":
+                    raise RuntimeError(exec_res.get("reply") or f"Round {rnd} Stage 1 Executor failed")
+
+                # Stage 2: Independent Read-Only Auditor (Gemini 4 Carbon)
+                current_stage = 2
+                self._check_swarm_auto_brake(swarm_id, current_stage)
                 aud_sess = self.create_session(
                     title=f"Swarm {swarm_id} R{rnd} — RO Auditor",
                     role="auditor",
                     model=auditor_model,
                     reasoning=reasoning,
                 )
+                active_sid = aud_sess["id"]
+                temp_session_ids.append(active_sid)
+                self.emit_event(
+                    {
+                        "type": "swarm_stage",
+                        "swarm_id": swarm_id,
+                        "session_id": active_sid,
+                        "stage": 2,
+                        "round": rnd,
+                        "name": f"RO Auditor ({auditor_model})",
+                        "message": f"Swarm {swarm_id} Round {rnd} Stage 2: Independent RO Auditor ({auditor_model}) verifying...",
+                    }
+                )
                 aud_prompt = build_swarm_stage2_auditor_prompt(
                     self.workspace_root, goal, exec_res.get("reply", "")
                 )
                 aud_res = await self._run_turn(
-                    aud_sess["id"],
+                    active_sid,
                     f"{swarm_id}-r{rnd}-s2",
                     "Audit the workspace changes and emit VERDICT: PASS or VERDICT: FAIL.",
                     system_override=aud_prompt,
                 )
+                if aud_res.get("status") == "error":
+                    raise RuntimeError(aud_res.get("reply") or f"Round {rnd} Stage 2 Auditor failed")
                 aud_reply = aud_res.get("reply", "")
                 aud_verdict = str(aud_res.get("verdict") or "").strip().upper()
                 passed = (
@@ -2192,19 +2936,68 @@ class NeonStudioWorker:
                 "rounds": rounds_log,
                 "completed_utc": utc_now(),
             }
-            (self.swarms_dir / f"{swarm_id}.json").write_text(
-                json.dumps(artifact, ensure_ascii=False, indent=2), encoding="utf-8"
+            await asyncio.to_thread(
+                _atomic_write_text,
+                self.swarms_dir / f"{swarm_id}.json",
+                json.dumps(artifact, ensure_ascii=False, indent=2),
             )
+            await self._cleanup_swarm_sessions(list(temp_session_ids))
+            temp_session_ids.clear()
             self.emit_event(
                 {
                     "type": "swarm_completed",
                     "swarm_id": swarm_id,
+                    "session_id": active_sid,
+                    "stage": "completed",
                     "verdict": final_verdict,
                     "rounds": len(rounds_log),
+                    "message": f"Swarm {swarm_id} completed with verdict {final_verdict} in {len(rounds_log)} round(s).",
                 }
             )
             return artifact
+        except asyncio.CancelledError:
+            err_msg = "Swarm cancelled"
+            if temp_session_ids:
+                await self._cleanup_swarm_sessions(list(temp_session_ids))
+                temp_session_ids.clear()
+            self.emit_event(
+                {
+                    "type": "swarm_failed",
+                    "swarm_id": swarm_id,
+                    "session_id": active_sid,
+                    "stage": current_stage,
+                    "error": err_msg,
+                    "message": f"Swarm {swarm_id} cancelled at stage {current_stage}.",
+                }
+            )
+            raise
+        except Exception as exc:
+            err_msg = redact_secrets(str(exc))
+            if temp_session_ids:
+                await self._cleanup_swarm_sessions(list(temp_session_ids))
+                temp_session_ids.clear()
+            self.emit_event(
+                {
+                    "type": "swarm_failed",
+                    "swarm_id": swarm_id,
+                    "session_id": active_sid,
+                    "stage": current_stage,
+                    "error": err_msg,
+                    "message": f"Swarm {swarm_id} failed at stage {current_stage}: {err_msg}",
+                }
+            )
+            return {
+                "swarm_id": swarm_id,
+                "goal": goal,
+                "verdict": "FAIL",
+                "error": err_msg,
+                "rounds": rounds_log,
+                "completed_utc": utc_now(),
+            }
         finally:
+            if temp_session_ids:
+                await self._cleanup_swarm_sessions(list(temp_session_ids))
+                temp_session_ids.clear()
             self._active_tasks.pop(swarm_id, None)
 
     # ----------------------------------------------------------------------- Usage & Rollback

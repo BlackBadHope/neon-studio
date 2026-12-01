@@ -131,12 +131,15 @@ def test_worker_3stage_hybrid_web_swarm_e2e(tmp_path: Path) -> None:
         assert started["ok"] is True
         swarm_id = started["swarm_id"]
 
-        # Wait for swarm_completed event
+        # Wait for swarm_completed event (and verify stage events carry message/session_id/stage)
         completed_evt = None
+        stage_evts: list[dict] = []
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             try:
                 evt = q.get(timeout=0.2)
+                if evt.get("type") == "swarm_stage" and evt.get("swarm_id") == swarm_id:
+                    stage_evts.append(evt)
                 if evt.get("type") == "swarm_completed" and evt.get("swarm_id") == swarm_id:
                     completed_evt = evt
                     break
@@ -145,11 +148,21 @@ def test_worker_3stage_hybrid_web_swarm_e2e(tmp_path: Path) -> None:
 
         assert completed_evt is not None
         assert completed_evt["verdict"] == "PASS"
+        assert completed_evt.get("message")
+        assert completed_evt.get("session_id")
+        assert completed_evt.get("stage") == "completed"
+        assert len(stage_evts) >= 3
+        for se in stage_evts:
+            assert se.get("message")
+            assert se.get("session_id")
+            assert "stage" in se
         assert ("auditor", "gemini-4-neon", "deep_research") in calls
         assert ("executor", "gemini-4-neon", "none") in calls
         assert ("auditor", "gemini-4-carbon", "none") in calls
         assert (state / "swarms" / f"{swarm_id}_recon.md").exists()
         assert (state / "swarms" / f"{swarm_id}.json").exists()
+        # Temp swarm sessions cleaned up on completion
+        assert worker.list_sessions() == []
     finally:
         worker.stop()
 
@@ -173,7 +186,7 @@ def test_ro_worker_blocks_rollback_and_shell_escapes(tmp_path: Path) -> None:
         assert classify_shell_command(bad_cmd) == "denied", f"expected denied for {bad_cmd!r}"
 
     assert classify_shell_command("git status") == "ro"
-    assert classify_shell_command("pytest -q") == "ro"
+    assert classify_shell_command("pytest -q") in ("mutating", "denied")
 
     ws = tmp_path / "repo"
     ws.mkdir()
@@ -250,3 +263,90 @@ def test_v011_browser_login_endpoint_requires_csrf(tmp_path: Path) -> None:
             assert '"ok": true' in body
     finally:
         srv.shutdown()
+
+
+def test_sandbox_fail_closed_descendant_tree_profile_dir_and_media_allowlist(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    from neon_studio.web_features import assert_trusted_google_media_url, is_trusted_google_media_url
+    from neon_studio.worker import validate_profile_dir
+
+    # 1. Descendant PID-tree traversal detects --disable-gpu-sandbox on child PID
+    prof = tmp_path / "isolated-prof"
+    prof.mkdir()
+    fake_procs = [
+        (100, 1, f"chrome.exe --user-data-dir={prof}"),
+        (101, 100, "chrome.exe --type=gpu-process --disable-gpu-sandbox"),
+        (102, 101, "chrome.exe --type=utility"),
+    ]
+    monkeypatch.setattr("neon_studio.worker._collect_all_processes", lambda: fake_procs)
+    res = audit_chrome_sandbox(prof, browser_active=True)
+    assert res["ok"] is False
+    assert 101 in res["unsafe_pids"]
+    assert 102 in res["matched_pids"]
+
+    # 2. Fail-closed on process enumeration exception
+    def _boom():
+        raise RuntimeError("WMI unavailable")
+
+    monkeypatch.setattr("neon_studio.worker._collect_all_processes", _boom)
+    res_err = audit_chrome_sandbox(prof, browser_active=True)
+    assert res_err["ok"] is False
+    assert "WMI unavailable" in res_err.get("error", "")
+
+    # 3. validate_profile_dir blocks system Chrome/Edge/Firefox dirs
+    with pytest.raises(ValueError):
+        validate_profile_dir(tmp_path / "Google" / "Chrome" / "User Data")
+    with pytest.raises(ValueError):
+        validate_profile_dir(tmp_path / "Microsoft" / "Edge" / "User Data")
+    with pytest.raises(ValueError):
+        validate_profile_dir(tmp_path / ".mozilla" / "firefox")
+    assert validate_profile_dir(prof) == prof.resolve()
+
+    # 4. Trusted Google media URL allowlist
+    assert is_trusted_google_media_url("https://gemini.google.com/app") is True
+    assert is_trusted_google_media_url("https://lh3.googleusercontent.com/abc") is True
+    assert is_trusted_google_media_url("https://www.gstatic.com/images/x.png") is True
+    assert is_trusted_google_media_url("http://gemini.google.com/app") is False
+    assert is_trusted_google_media_url("https://evil.example/img.png") is False
+    with pytest.raises(ValueError):
+        assert_trusted_google_media_url("https://evil.example/img.png")
+
+
+def test_swarm_failure_cleanup_autobrake_and_non_windows_honesty(tmp_path: Path, monkeypatch) -> None:
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    state = tmp_path / "state"
+
+    async def failing_driver(session: dict, prompt: str, model: str, reasoning: str, web_tool: str) -> str:
+        raise RuntimeError("simulated browser failure")
+
+    worker = NeonStudioWorker(ws, state_dir=state, driver_fn=failing_driver)
+    worker.start()
+    try:
+        q = worker.subscribe()
+        started = worker.start_swarm("Test failure cleanup", max_rounds=1)
+        sid = started["swarm_id"]
+        failed_evt = None
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            try:
+                evt = q.get(timeout=0.2)
+                if evt.get("type") == "swarm_failed" and evt.get("swarm_id") == sid:
+                    failed_evt = evt
+                    break
+            except Exception:
+                pass
+        assert failed_evt is not None
+        assert failed_evt.get("message")
+        assert failed_evt.get("session_id")
+        assert worker.list_sessions() == []  # temp sessions cleaned up
+    finally:
+        worker.stop()
+
+    # Non-Windows ghost_mode_supported=False honesty
+    monkeypatch.setattr("neon_studio.worker.sys.platform", "darwin")
+    w_mac = NeonStudioWorker(ws, state_dir=tmp_path / "state_mac")
+    assert w_mac.get_state()["ghost_mode_supported"] is False
+    hide_res = w_mac.hide_browser()
+    assert hide_res["ghost_mode_supported"] is False
+    assert "hidden in ghost mode" not in hide_res.get("message", "").lower()

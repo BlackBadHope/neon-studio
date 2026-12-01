@@ -18,7 +18,9 @@
     --blue: #60a5fa;
     --blue-dim: rgba(96, 165, 250, 0.14);
     --amber: #f59e0b;
+    --amber-dim: rgba(245, 158, 11, 0.14);
     --danger: #ef4444;
+    --danger-dim: rgba(239, 68, 68, 0.14);
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
     --sans: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
   }
@@ -28,14 +30,18 @@
     background: var(--bg); color: var(--text);
     font-family: var(--sans); font-size: 13px;
   }
-  .app { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+  .app { display: grid; grid-template-columns: 276px 1fr; height: 100vh; overflow: hidden; }
   .sidebar {
     background: var(--surface); border-right: 1px solid var(--border);
     display: flex; flex-direction: column; min-height: 0;
   }
+  .sidebar-backdrop {
+    display: none; position: fixed; inset: 0; background: rgba(4, 7, 12, 0.65); z-index: 45;
+  }
+  .sidebar-backdrop.open { display: block; }
   .brand {
     padding: 14px 16px; border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
   .brand-title { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; color: var(--emerald); font-family: var(--mono); }
   .badge {
@@ -43,18 +49,22 @@
     background: var(--emerald-dim); color: var(--emerald); border: 1px solid rgba(16,185,129,0.35);
   }
   .badge.ro { background: var(--blue-dim); color: var(--blue); border-color: rgba(96,165,250,0.35); }
+  .badge.warn { background: var(--amber-dim); color: #fcd34d; border-color: rgba(245,158,11,0.4); }
+  .badge.danger { background: var(--danger-dim); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
   .sidebar-actions { padding: 10px 12px; display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
   button, select, input, textarea {
     font-family: inherit; font-size: 12px; color: var(--text);
     background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
     padding: 6px 10px; outline: none;
   }
-  button { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
-  button:hover { border-color: var(--blue); }
+  button { cursor: pointer; transition: border-color 0.15s, background 0.15s, opacity 0.15s; }
+  button:hover:not(:disabled) { border-color: var(--blue); }
+  button:disabled, select:disabled, input:disabled { opacity: 0.45; cursor: not-allowed; }
   button.primary { background: var(--emerald); color: #04130d; font-weight: 600; border-color: var(--emerald); }
-  button.primary:hover { filter: brightness(1.08); }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
   button.blue { background: var(--blue-dim); color: var(--blue); border-color: rgba(96,165,250,0.4); }
-  button.danger { background: rgba(239,68,68,0.14); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
+  button.amber { background: var(--amber-dim); color: #fde68a; border-color: rgba(245,158,11,0.45); }
+  button.danger { background: var(--danger-dim); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
   .sessions-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
   .session-item {
     padding: 9px 10px; border-radius: 6px; border: 1px solid transparent;
@@ -69,10 +79,30 @@
     padding: 10px 12px; border-top: 1px solid var(--border);
     background: rgba(9,11,15,0.45);
   }
-  .usage-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
-  .bar { height: 6px; background: #1e2736; border-radius: 4px; overflow: hidden; margin-bottom: 8px; }
-  .bar-fill { height: 100%; background: var(--emerald); width: 0%; transition: width 0.25s; }
+  .usage-row { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); margin-bottom: 3px; gap: 6px; }
+  .usage-reset { font-family: var(--mono); font-size: 10px; color: #6e7f99; margin-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar { height: 6px; background: #1e2736; border-radius: 4px; overflow: hidden; margin-bottom: 4px; }
+  .bar-fill { height: 100%; background: var(--emerald); width: 0%; transition: width 0.25s, background 0.25s; }
   .bar-fill.blue { background: var(--blue); }
+  .bar-fill.warn { background: var(--amber); }
+  .bar-fill.danger { background: var(--danger); }
+  .usage-health-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin: 4px 0 8px;
+  }
+  .usage-brake {
+    font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 4px;
+    border: 1px solid var(--border); color: var(--muted); background: rgba(255,255,255,0.03);
+  }
+  .usage-brake.active {
+    background: var(--danger-dim); color: #fca5a5; border-color: rgba(239,68,68,0.5); font-weight: 700;
+  }
+  .usage-alerts {
+    display: none; margin-bottom: 8px; padding: 6px 8px; border-radius: 5px;
+    background: var(--amber-dim); border: 1px solid rgba(245,158,11,0.4);
+    font-family: var(--mono); font-size: 10.5px; color: #fde68a; line-height: 1.4;
+  }
+  .usage-alerts.show { display: block; }
   .footer-link {
     padding: 8px 12px; border-top: 1px solid var(--border);
     font-size: 11px; color: var(--muted); text-align: center;
@@ -80,17 +110,27 @@
   .footer-link a { color: var(--blue); text-decoration: none; }
   .footer-link a:hover { text-decoration: underline; }
 
-  .main { display: flex; flex-direction: column; min-height: 0; }
+  .main { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
   .topbar {
     padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between;
   }
+  .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+  .mobile-menu-btn { display: none; padding: 5px 9px; font-family: var(--mono); font-weight: 700; }
   .workspace-pill {
     font-family: var(--mono); font-size: 11px; color: var(--muted);
     background: var(--bg); border: 1px solid var(--border); padding: 4px 8px; border-radius: 5px;
-    max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .go-scope-pill {
+    display: none; font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 999px;
+    background: var(--amber-dim); color: #fde68a; border: 1px solid rgba(245,158,11,0.45);
+    max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .go-scope-pill.active { display: inline-block; }
+  .go-pending-btn { display: none; font-family: var(--mono); font-size: 11px; }
+  .go-pending-btn.show { display: inline-block; }
   .chat-area {
     flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px;
   }
@@ -106,10 +146,13 @@
   .msg-head { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-bottom: 5px; display: flex; justify-content: space-between; gap: 8px; }
   .msg-body p { margin: 0 0 8px 0; }
   .msg-body p:last-child { margin-bottom: 0; }
-  .msg-body h1, .msg-body h2, .msg-body h3, .msg-body h4 { margin: 10px 0 6px 0; color: #f0f6fc; font-weight: 650; line-height: 1.3; }
+  .msg-body h1, .msg-body h2, .msg-body h3, .msg-body h4, .msg-body h5, .msg-body h6 { margin: 10px 0 6px 0; color: #f0f6fc; font-weight: 650; line-height: 1.3; }
   .msg-body h1 { font-size: 17px; } .msg-body h2 { font-size: 15px; } .msg-body h3 { font-size: 14px; } .msg-body h4 { font-size: 13px; }
+  .msg-body h5 { font-size: 12.5px; color: #cbd5e1; } .msg-body h6 { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
   .msg-body ul, .msg-body ol { margin: 4px 0 8px 20px; padding: 0; }
+  .msg-body ul ul, .msg-body ul ol, .msg-body ol ul, .msg-body ol ol { margin: 3px 0 3px 18px; }
   .msg-body li { margin-bottom: 3px; }
+  .msg-body del { color: var(--muted); text-decoration: line-through; }
   .msg-body blockquote {
     margin: 6px 0; padding: 6px 12px; border-left: 3px solid var(--blue);
     background: rgba(96,165,250,0.08); color: #cbd5e1; border-radius: 0 6px 6px 0;
@@ -135,12 +178,15 @@
   .md-tbl tr:last-child td { border-bottom: 0; }
   .md-tbl th { background: var(--surface-2); color: var(--emerald); font-family: var(--mono); font-weight: 600; }
   .md-tbl tbody tr:hover { background: rgba(255,255,255,0.025); }
+  .md-tbl .ta-l { text-align: left; }
+  .md-tbl .ta-c { text-align: center; }
+  .md-tbl .ta-r { text-align: right; }
 
   .sse-pill {
     font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 999px;
     background: var(--emerald-dim); color: var(--emerald); border: 1px solid rgba(16,185,129,0.35);
   }
-  .sse-pill.warn { background: rgba(245,158,11,0.14); color: var(--amber); border-color: rgba(245,158,11,0.4); }
+  .sse-pill.warn { background: var(--amber-dim); color: var(--amber); border-color: rgba(245,158,11,0.4); }
   .banner {
     display: none; align-items: center; justify-content: space-between; gap: 12px;
     padding: 10px 16px; border-bottom: 1px solid var(--border); font-size: 12.5px;
@@ -149,6 +195,8 @@
   .banner.onboard { background: linear-gradient(90deg, rgba(16,185,129,0.14), rgba(96,165,250,0.10)); border-bottom-color: rgba(16,185,129,0.4); }
   .banner.warn { background: rgba(245,158,11,0.12); border-bottom-color: rgba(245,158,11,0.4); color: #fde68a; }
   .banner.err { background: rgba(239,68,68,0.14); border-bottom-color: rgba(239,68,68,0.45); color: #fca5a5; }
+  .banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .banner-close { padding: 2px 7px; font-family: var(--mono); font-size: 12px; line-height: 1.2; }
 
   .composer {
     padding: 10px 16px 12px; background: var(--surface); border-top: 1px solid var(--border);
@@ -189,30 +237,68 @@
 
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(4, 7, 12, 0.78);
-    display: none; align-items: center; justify-content: center; z-index: 60;
+    display: none; align-items: center; justify-content: center; z-index: 60; padding: 12px;
   }
   .modal-backdrop.open { display: flex; }
   .modal {
-    width: 680px; max-width: 95vw; max-height: 85vh;
+    width: 680px; max-width: 96vw; max-height: 88vh;
     background: var(--surface); border: 1px solid var(--emerald);
     border-radius: 10px; display: flex; flex-direction: column; overflow: hidden;
   }
-  .modal-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .modal-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .go-warn-box {
+    display: none; padding: 8px 10px; border-radius: 6px; font-family: var(--mono); font-size: 11px;
+    background: var(--amber-dim); border: 1px solid rgba(245,158,11,0.45); color: #fde68a;
+  }
+  .go-warn-box.show { display: block; }
+  .go-err-box {
+    display: none; padding: 8px 10px; border-radius: 6px; font-family: var(--mono); font-size: 11px;
+    background: var(--danger-dim); border: 1px solid rgba(239,68,68,0.45); color: #fca5a5;
+  }
+  .go-err-box.show { display: block; }
+  .go-scope-detail {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px;
+  }
+  .go-prefix-row { display: none; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .go-prefix-row.show { display: flex; }
+  .go-prefix-row input { flex: 1; min-width: 180px; background: var(--bg); font-family: var(--mono); }
   .diff-pre {
     margin: 0; padding: 10px; background: var(--bg); border: 1px solid var(--border);
-    border-radius: 6px; font-family: var(--mono); font-size: 11px; overflow-x: auto; max-height: 320px;
+    border-radius: 6px; font-family: var(--mono); font-size: 11px; overflow-x: auto; max-height: 300px;
     white-space: pre;
   }
   .modal-foot {
     padding: 12px 16px; border-top: 1px solid var(--border);
     display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center;
   }
+  @media (max-width: 820px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar {
+      position: fixed; top: 0; bottom: 0; left: 0; width: min(300px, 86vw); z-index: 50;
+      transform: translateX(-100%); transition: transform 0.2s ease; box-shadow: 8px 0 32px rgba(0,0,0,0.65);
+    }
+    .sidebar.open { transform: translateX(0); }
+    .mobile-menu-btn { display: inline-flex; align-items: center; }
+    .topbar { padding: 8px 10px; gap: 6px; }
+    .workspace-pill { max-width: 170px; }
+    .controls { width: 100%; gap: 5px; }
+    .controls select, .controls button { padding: 5px 7px; font-size: 11.5px; }
+    .chat-area { padding: 10px; }
+    .msg { padding: 8px 10px; }
+    .composer { padding: 8px 10px 10px; }
+    .composer-row { gap: 6px; }
+    .modal { max-width: 98vw; max-height: 92vh; }
+    .modal-foot { flex-direction: column; align-items: stretch; }
+    .panel-drawer { width: 100vw; max-width: 100vw; }
+  }
 </style>
 </head>
 <body>
+<div id="sidebar-backdrop" class="sidebar-backdrop"></div>
 <div class="app">
-  <aside class="sidebar">
+  <aside id="sidebar" class="sidebar">
     <div class="brand">
       <span class="brand-title">NEON STUDIO</span>
       <span id="version-badge" class="badge">v__NEON_VERSION__</span>
@@ -225,8 +311,15 @@
     <div class="usage-box">
       <div class="usage-row"><span>5h Quota</span><span id="usage-5h">--%</span></div>
       <div class="bar"><div id="bar-5h" class="bar-fill"></div></div>
+      <div id="usage-5h-reset" class="usage-reset">reset: --</div>
       <div class="usage-row"><span>Weekly Quota</span><span id="usage-week">--%</span></div>
       <div class="bar"><div id="bar-week" class="bar-fill blue"></div></div>
+      <div id="usage-week-reset" class="usage-reset">reset: --</div>
+      <div class="usage-health-row">
+        <span id="usage-burn">Burn: --%/h</span>
+        <span id="usage-brake-pill" class="usage-brake" title="Auto-brake pauses background runs at 85% 5h quota">Brake @85%: OK</span>
+      </div>
+      <div id="usage-alerts" class="usage-alerts"></div>
       <div style="display:flex;gap:6px;">
         <button id="btn-refresh-usage" style="flex:1">Refresh /usage</button>
         <button id="btn-open-ledger" style="flex:1">P0 Ledger</button>
@@ -240,9 +333,12 @@
 
   <main class="main" id="main-pane">
     <header class="topbar">
-      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      <div class="topbar-left">
+        <button id="btn-mobile-menu" class="mobile-menu-btn" type="button" aria-label="Toggle sidebar">Tabs</button>
         <div class="workspace-pill" id="workspace-pill" title="__NEON_WORKSPACE_ROOT__">root: __NEON_WORKSPACE_ROOT__</div>
         <span id="sse-status" class="sse-pill warn">SSE: connecting...</span>
+        <span id="go-scope-badge" class="go-scope-pill" title="Active scoped GO grant for this session"></span>
+        <button id="btn-pending-go" class="amber go-pending-btn" type="button" title="Re-open pending GO approval">Pending GO</button>
       </div>
       <div class="controls">
         <select id="sel-role" title="Session Mode">
@@ -269,8 +365,8 @@
         </select>
         <button id="btn-login-browser" class="blue" title="Sign in to Google Gemini in Neon's isolated browser (auto-hides once signed in)">Sign in to Gemini</button>
         <button id="btn-show-browser" title="Show isolated Gemini browser window (e.g. for CAPTCHA or inspection)">Show Browser</button>
-        <button id="btn-hide-browser" title="Hide isolated Gemini browser into ghost mode">Hide Browser</button>
-        <button id="btn-revoke-go" class="danger" title="Instantly revoke all scoped GO grants for this session">Revoke GO</button>
+        <button id="btn-hide-browser" title="Hide isolated Gemini browser (Windows Ghost Mode; standard window on macOS/Linux)">Hide Browser</button>
+        <button id="btn-revoke-go" class="danger" disabled title="No active GO scope to revoke for this session">Revoke GO</button>
         <button id="btn-cancel-turn" title="Cancel active turn">Stop</button>
       </div>
     </header>
@@ -279,17 +375,20 @@
       <div>
         <strong style="color:var(--emerald)">Welcome to Neon Studio!</strong>
         One-time setup: sign in to Google Gemini inside Neon's isolated profile (<code class="inl">~/.neon-studio/chrome-profile</code>).
-        Your personal browser cookies are untouched, and the window hides automatically once you're in.
+        Your personal browser cookies are untouched, and the window hides automatically on Windows once you're in.
       </div>
-      <div style="display:flex;gap:6px;flex-shrink:0;">
+      <div class="banner-actions">
         <button id="btn-onboarding-signin" class="primary">Sign in to Google Gemini</button>
         <button id="btn-onboarding-dismiss">Later</button>
       </div>
     </div>
 
-    <div id="alert-banner" class="banner warn">
+    <div id="alert-banner" class="banner warn" role="alert">
       <span id="alert-text"></span>
-      <button id="btn-alert-action" style="display:none">Reload Tab</button>
+      <div class="banner-actions">
+        <button id="btn-alert-action" style="display:none">Reload Tab</button>
+        <button id="btn-alert-close" class="banner-close" type="button" aria-label="Dismiss banner">&times;</button>
+      </div>
     </div>
 
     <section id="chat-area" class="chat-area"></section>
@@ -300,7 +399,7 @@
       <div class="composer-row">
         <input id="file-input" type="file" multiple accept="image/*,.txt,.md,.py,.js,.ts,.json,.yaml,.yml,.log,.csv" style="display:none" />
         <button id="btn-attach" type="button" title="Attach screenshot or file (or press Ctrl+V / Drag &amp; Drop)">+ Attach</button>
-        <textarea id="prompt-input" placeholder="Ask Gemini 4 Neon to inspect, patch (CAS + GO), or audit your repo — Ctrl+V pastes screenshots..."></textarea>
+        <textarea id="prompt-input" placeholder="Ask Gemini 4 Neon to inspect, patch/rename (CAS + GO), or audit your repo — Ctrl+V pastes screenshots..."></textarea>
         <button id="btn-send" class="primary">Send</button>
       </div>
     </footer>
@@ -308,29 +407,39 @@
 </div>
 
 <!-- Interactive GO Approval & CAS Diff Modal -->
-<div id="go-modal" class="modal-backdrop">
+<div id="go-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="go-modal-title">
   <div class="modal">
     <div class="modal-head">
-      <strong style="color:var(--emerald);font-family:var(--mono)">GO APPROVAL REQUIRED</strong>
-      <span id="go-meta" class="badge"></span>
+      <strong id="go-modal-title" style="color:var(--emerald);font-family:var(--mono)">GO APPROVAL REQUIRED</strong>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span id="go-queue-badge" class="badge warn" style="display:none"></span>
+        <span id="go-meta" class="badge"></span>
+      </div>
     </div>
     <div class="modal-body">
       <div id="go-target" style="font-family:var(--mono);font-size:12px;color:var(--blue)"></div>
+      <div id="go-trunc-warn" class="go-warn-box"></div>
       <pre id="go-preview" class="diff-pre"></pre>
+      <div id="go-scope-detail" class="go-scope-detail"></div>
+      <div id="go-prefix-row" class="go-prefix-row">
+        <label for="go-path-prefix" style="color:var(--muted);font-family:var(--mono);font-size:11px;">path_prefix (optional):</label>
+        <input id="go-path-prefix" type="text" placeholder="e.g. src/auth/ (leave empty for entire workspace)" />
+      </div>
+      <div id="go-err-box" class="go-err-box"></div>
     </div>
     <div class="modal-foot">
-      <div style="display:flex;align-items:center;gap:6px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <label for="go-scope" style="color:var(--muted)">Scope:</label>
         <select id="go-scope">
           <option value="once">Once (this step only)</option>
-          <option value="turn_files">Turn files</option>
-          <option value="session_files">Session files</option>
+          <option value="turn_files">Turn files (current turn)</option>
+          <option value="session_files">Session files (15m TTL)</option>
           <option value="session_all">Session all (files + shell)</option>
         </select>
       </div>
       <div style="display:flex;gap:8px;">
-        <button id="btn-go-deny" class="danger">Deny</button>
-        <button id="btn-go-approve" class="primary">Approve GO</button>
+        <button id="btn-go-deny" class="danger" type="button">Deny</button>
+        <button id="btn-go-approve" class="primary" type="button">Approve GO</button>
       </div>
     </div>
   </div>
@@ -381,25 +490,33 @@
   <div id="ledger-body" class="drawer-body"></div>
 </div>
 
-<script>
+<script nonce="__CSP_NONCE__">
 (() => {
   const CSRF = "__NEON_CSRF_TOKEN__";
   const DEFAULT_ROLE = "__NEON_DEFAULT_ROLE__";
   const PREFS_KEY = "neon_studio_prefs_v2";
   const LAST_SID_KEY = "neon_studio_last_sid";
   const ONBOARD_DISMISSED_KEY = "neon_studio_onboard_dismissed";
+  const SESSION_FILES_DEFAULT_TTL_S = 900;
 
   let sessions = [];
   let activeSessionId = null;
   let pendingGoQueue = [];
+  let currentGoId = null;
+  let goInFlight = false;
+  let activeGoScopesBySid = {};
+  let sessionLiveEvents = {};
   let attachments = [];
   let uploadingCount = 0;
   let busySessionIds = new Set();
+  let sendInFlightSids = new Set();
   let activityBySid = {};
   let lastEventSeq = -1;
   let sseInstance = null;
   let sseReconnectTimer = null;
   let tokenExpired = false;
+  let serverLockedRo = DEFAULT_ROLE === "auditor";
+  let lastRenderedSig = "";
 
   const $ = (id) => document.getElementById(id);
 
@@ -435,11 +552,165 @@
       .replace(/'/g, "&#39;");
   }
 
-  function fmtInline(esc) {
-    let s = esc.replace(/`([^`\n]+)`/g, '<code class="inl">$1</code>');
-    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/(https:\/\/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+)/g, (u) => '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + "</a>");
+  function isSafeHttpUrl(escUrl) {
+    if (!escUrl || !/^https?:\/\//i.test(escUrl)) return false;
+    if (/[\s\u0000-\u001f\u007f]/.test(escUrl)) return false;
+    if (/&(?:quot|#39|lt|gt);/i.test(escUrl)) return false;
+    return true;
+  }
+
+  function applyEmphasis(text) {
+    let s = text;
+    s = s.replace(/\*\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*\*/g, "<strong><em>$1</em></strong>");
+    s = s.replace(/\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^\w\u0000])__([^\s_](?:[\s\S]*?[^\s_])?)__(?=$|[^\w\u0000])/g, "$1<strong>$2</strong>");
+    s = s.replace(/~~([^\s~](?:[\s\S]*?[^\s~])?)~~/g, "<del>$1</del>");
+    s = s.replace(/(^|[^*])\*([^\s*](?:[^*]*?[^\s*])?)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/(^|[^\w\u0000])_([^\s_](?:[^_]*?[^\s_])?)_(?=$|[^\w\u0000])/g, "$1<em>$2</em>");
     return s;
+  }
+
+  function extractInlineCode(esc, stash) {
+    let out = "";
+    let i = 0;
+    const len = esc.length;
+    while (i < len) {
+      if (esc[i] === "`") {
+        let tickLen = 0;
+        while (i + tickLen < len && esc[i + tickLen] === "`") tickLen++;
+        let j = i + tickLen;
+        let closeIdx = -1;
+        while (j < len) {
+          if (esc[j] === "`") {
+            let run = 0;
+            while (j + run < len && esc[j + run] === "`") run++;
+            if (run === tickLen) { closeIdx = j; break; }
+            j += run;
+          } else { j++; }
+        }
+        if (closeIdx !== -1) {
+          let inner = esc.slice(i + tickLen, closeIdx);
+          if (inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && /[^ ]/.test(inner)) {
+            inner = inner.slice(1, -1);
+          }
+          out += stash('<code class="inl">' + inner + "</code>");
+          i = closeIdx + tickLen;
+        } else {
+          out += esc.slice(i, i + tickLen);
+          i += tickLen;
+        }
+      } else {
+        out += esc[i];
+        i++;
+      }
+    }
+    return out;
+  }
+
+  function extractMarkdownLinks(src, stash) {
+    let out = "";
+    let i = 0;
+    const len = src.length;
+    while (i < len) {
+      if (src[i] === "[") {
+        let j = i + 1;
+        let bracketDepth = 1;
+        while (j < len && bracketDepth > 0 && src[j] !== "\n") {
+          if (src[j] === "[") bracketDepth++;
+          else if (src[j] === "]") bracketDepth--;
+          if (bracketDepth > 0) j++;
+        }
+        if (bracketDepth === 0 && j + 1 < len && src[j + 1] === "(") {
+          const label = src.slice(i + 1, j);
+          let k = j + 2;
+          let parenDepth = 1;
+          while (k < len && parenDepth > 0 && src[k] !== "\n") {
+            if (src[k] === "(") parenDepth++;
+            else if (src[k] === ")") parenDepth--;
+            if (parenDepth > 0) k++;
+          }
+          if (parenDepth === 0) {
+            const rawUrl = src.slice(j + 2, k).trim();
+            if (isSafeHttpUrl(rawUrl)) {
+              out += stash('<a href="' + rawUrl + '" target="_blank" rel="noopener noreferrer">' + applyEmphasis(label) + "</a>");
+              i = k + 1;
+              continue;
+            }
+          }
+        }
+      }
+      out += src[i];
+      i++;
+    }
+    return out;
+  }
+
+  function extractAutolinks(src, stash) {
+    return src.replace(/https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s\u0000])+/gi, (match) => {
+      let url = match;
+      let trail = "";
+      let changed = true;
+      while (changed && url.length > 8) {
+        changed = false;
+        const punc = url.match(/[.,;:!?]+$/);
+        if (punc) {
+          trail = punc[0] + trail;
+          url = url.slice(0, -punc[0].length);
+          changed = true;
+          continue;
+        }
+        for (const [openCh, closeCh] of [["(", ")"], ["[", "]"], ["{", "}"]]) {
+          if (url.endsWith(closeCh)) {
+            let opens = 0, closes = 0;
+            for (let idx = 0; idx < url.length; idx++) {
+              if (url[idx] === openCh) opens++;
+              else if (url[idx] === closeCh) closes++;
+            }
+            if (closes > opens) {
+              trail = closeCh + trail;
+              url = url.slice(0, -1);
+              changed = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!isSafeHttpUrl(url)) return match;
+      return stash('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + "</a>") + trail;
+    });
+  }
+
+  function fmtInline(rawText) {
+    const clean = String(rawText == null ? "" : rawText).replace(/\u0000/g, "");
+    const esc = escapeHtml(clean);
+    const tokens = [];
+    const stash = (htmlStr) => "\u0000T" + (tokens.push(htmlStr) - 1) + "\u0000";
+    let s = extractInlineCode(esc, stash);
+    s = extractMarkdownLinks(s, stash);
+    s = extractAutolinks(s, stash);
+    s = applyEmphasis(s);
+    for (let pass = 0; pass < 3 && s.includes("\u0000T"); pass++) {
+      s = s.replace(/\u0000T(\d+)\u0000/g, (_, idx) => (tokens[Number(idx)] != null ? tokens[Number(idx)] : ""));
+    }
+    return s;
+  }
+
+  function hasUnescapedOuterPipe(rowStr) {
+    const s = String(rowStr || "");
+    let inCodeTicks = 0;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "|") { i++; continue; }
+      if (s[i] === "`") {
+        let run = 0;
+        while (i + run < s.length && s[i + run] === "`") run++;
+        if (inCodeTicks === 0) inCodeTicks = run;
+        else if (run === inCodeTicks) inCodeTicks = 0;
+        i += run - 1;
+        continue;
+      }
+      if (s[i] === "|" && inCodeTicks === 0) return true;
+    }
+    return false;
   }
 
   function splitPipeRow(rowStr) {
@@ -448,11 +719,19 @@
     if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
     const cells = [];
     let cur = "";
+    let inCodeTicks = 0;
     for (let i = 0; i < s.length; i++) {
       if (s[i] === "\\" && i + 1 < s.length && s[i + 1] === "|") {
         cur += "|";
         i++;
-      } else if (s[i] === "|") {
+      } else if (s[i] === "`") {
+        let run = 0;
+        while (i + run < s.length && s[i + run] === "`") run++;
+        if (inCodeTicks === 0) inCodeTicks = run;
+        else if (run === inCodeTicks) inCodeTicks = 0;
+        cur += s.slice(i, i + run);
+        i += run - 1;
+      } else if (s[i] === "|" && inCodeTicks === 0) {
         cells.push(cur.trim());
         cur = "";
       } else {
@@ -467,89 +746,152 @@
     const t = String(s || "").trim();
     if (!t.includes("|") || !t.includes("-")) return false;
     const cells = splitPipeRow(t);
-    return cells.length >= 1 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+    return cells.length >= 1 && cells.every((c) => /^:?-+:?$/.test(c));
+  }
+
+  function parsePipeAlignments(sepStr) {
+    return splitPipeRow(sepStr).map((c) => {
+      const l = c.startsWith(":"), r = c.endsWith(":");
+      return l && r ? "ta-c" : r ? "ta-r" : l ? "ta-l" : "";
+    });
   }
 
   function renderMarkdown(raw) {
-    let src = String(raw == null ? "" : raw).replace(/\r\n/g, "\n");
-    if ((src.match(/```/g) || []).length % 2 === 1) src += "\n```";
-    const parts = [];
-    const re = /`{3,}([A-Za-z0-9_+-]*)[ \t]*\n([\s\S]*?)`{3,}/g;
-    let idx = 0;
-    let m;
-    while ((m = re.exec(src)) !== null) {
-      if (m.index > idx) parts.push({ t: "txt", c: src.slice(idx, m.index) });
-      parts.push({ t: "code", lang: m[1] || "text", c: m[2] });
-      idx = re.lastIndex;
-    }
-    if (idx < src.length) parts.push({ t: "txt", c: src.slice(idx) });
-
+    const src = String(raw == null ? "" : raw).replace(/\u0000/g, "").replace(/\r\n?/g, "\n");
+    const lines = src.split("\n");
     let out = "";
-    for (const p of parts) {
-      if (p.t === "code") {
-        out +=
-          '<div class="code-card"><div class="code-head"><span>' +
-          escapeHtml(p.lang) +
-          '</span><button type="button" class="copy-code-btn">Copy</button></div><pre><code>' +
-          escapeHtml(p.c.replace(/\n$/, "")) +
-          "</code></pre></div>";
-        continue;
+    const listStack = [];
+
+    const closeAllLists = () => {
+      while (listStack.length > 0) {
+        const top = listStack.pop();
+        if (top.liOpen) out += "</li>";
+        out += "</" + top.type + ">";
       }
-      let ul = false;
-      let ol = false;
-      const closeLists = () => {
-        if (ul) { out += "</ul>"; ul = false; }
-        if (ol) { out += "</ol>"; ol = false; }
-      };
-      const lines = p.c.split("\n");
-      for (let li = 0; li < lines.length; li++) {
-        const line = lines[li].trimEnd();
-        const tr = line.trim();
-        if (!tr) { closeLists(); continue; }
-        if (tr.includes("|") && li + 1 < lines.length && isPipeSepRow(lines[li + 1])) {
-          closeLists();
-          const hdr = splitPipeRow(tr);
-          li += 2;
-          const rows = [];
-          while (li < lines.length && lines[li].trim().includes("|") && !isPipeSepRow(lines[li].trim())) {
-            rows.push(splitPipeRow(lines[li].trim()));
+    };
+
+    const pushListItem = (type, indent, itemText) => {
+      while (listStack.length > 0 && indent < listStack[listStack.length - 1].indent) {
+        const top = listStack.pop();
+        if (top.liOpen) out += "</li>";
+        out += "</" + top.type + ">";
+      }
+      if (listStack.length === 0) {
+        out += "<" + type + "><li>" + fmtInline(itemText);
+        listStack.push({ type, indent, liOpen: true });
+      } else {
+        const top = listStack[listStack.length - 1];
+        if (indent > top.indent) {
+          out += "<" + type + "><li>" + fmtInline(itemText);
+          listStack.push({ type, indent, liOpen: true });
+        } else if (top.type !== type) {
+          listStack.pop();
+          if (top.liOpen) out += "</li>";
+          out += "</" + top.type + "><" + type + "><li>" + fmtInline(itemText);
+          listStack.push({ type, indent, liOpen: true });
+        } else {
+          if (top.liOpen) out += "</li>";
+          out += "<li>" + fmtInline(itemText);
+          top.liOpen = true;
+        }
+      }
+    };
+
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li].trimEnd();
+      const tr = line.trim();
+
+      const fenceOpen = line.match(/^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/);
+      if (fenceOpen) {
+        const fenceChar = fenceOpen[1][0];
+        const fenceLen = fenceOpen[1].length;
+        const infoRaw = fenceOpen[2] || "";
+        if (!(fenceChar === "`" && infoRaw.includes("`"))) {
+          closeAllLists();
+          const lang = infoRaw.trim() || "text";
+          const codeLines = [];
+          const closeRe = new RegExp("^[ \\t]{0,3}" + fenceChar + "{" + fenceLen + ",}[ \\t]*$");
+          li++;
+          while (li < lines.length) {
+            if (closeRe.test(lines[li])) break;
+            codeLines.push(lines[li]);
             li++;
           }
-          li--;
           out +=
-            '<div class="md-tw"><table class="md-tbl"><thead><tr>' +
-            hdr.map((c) => "<th>" + fmtInline(escapeHtml(c)) + "</th>").join("") +
-            "</tr></thead><tbody>" +
-            rows
-              .map((r) => "<tr>" + hdr.map((_, ci) => "<td>" + fmtInline(escapeHtml(r[ci] != null ? r[ci] : "")) + "</td>").join("") + "</tr>")
-              .join("") +
-            "</tbody></table></div>";
+            '<div class="code-card"><div class="code-head"><span>' +
+            escapeHtml(lang) +
+            '</span><button type="button" class="copy-code-btn">Copy</button></div><pre><code>' +
+            escapeHtml(codeLines.join("\n")) +
+            "</code></pre></div>";
           continue;
         }
-        if (/^-{3,}$/.test(tr)) { closeLists(); out += "<hr/>"; continue; }
-        const hm = tr.match(/^(#{1,4})\s+(.*)$/);
-        if (hm) { closeLists(); out += "<h" + hm[1].length + ">" + fmtInline(escapeHtml(hm[2])) + "</h" + hm[1].length + ">"; continue; }
-        const bq = tr.match(/^>\s?(.*)$/);
-        if (bq) { closeLists(); out += "<blockquote>" + fmtInline(escapeHtml(bq[1])) + "</blockquote>"; continue; }
-        const um = tr.match(/^[-*•]\s+(.*)$/);
-        if (um) {
-          if (ol) { out += "</ol>"; ol = false; }
-          if (!ul) { out += "<ul>"; ul = true; }
-          out += "<li>" + fmtInline(escapeHtml(um[1])) + "</li>";
-          continue;
-        }
-        const om = tr.match(/^\d+\.\s+(.*)$/);
-        if (om) {
-          if (ul) { out += "</ul>"; ul = false; }
-          if (!ol) { out += "<ol>"; ol = true; }
-          out += "<li>" + fmtInline(escapeHtml(om[1])) + "</li>";
-          continue;
-        }
-        closeLists();
-        out += "<p>" + fmtInline(escapeHtml(line)) + "</p>";
       }
-      closeLists();
+
+      if (!tr) { closeAllLists(); continue; }
+
+      if (hasUnescapedOuterPipe(tr) && li + 1 < lines.length && isPipeSepRow(lines[li + 1])) {
+        closeAllLists();
+        const hdr = splitPipeRow(tr);
+        const aligns = parsePipeAlignments(lines[li + 1]);
+        li += 2;
+        const rows = [];
+        while (li < lines.length) {
+          const rTr = lines[li].trim();
+          if (!rTr || !hasUnescapedOuterPipe(rTr) || isPipeSepRow(rTr)) break;
+          if (/^[ \t]{0,3}(`{3,}|~{3,}|#{1,6}\s|>)/.test(lines[li])) break;
+          rows.push(splitPipeRow(rTr));
+          li++;
+        }
+        li--;
+        const colCount = Math.max(hdr.length, ...rows.map((r) => r.length));
+        let thead = "";
+        for (let ci = 0; ci < colCount; ci++) {
+          const cls = aligns[ci] ? ' class="' + aligns[ci] + '"' : "";
+          thead += "<th" + cls + ">" + fmtInline(hdr[ci] != null ? hdr[ci] : "") + "</th>";
+        }
+        let tbody = "";
+        for (const r of rows) {
+          tbody += "<tr>";
+          for (let ci = 0; ci < colCount; ci++) {
+            const cls = aligns[ci] ? ' class="' + aligns[ci] + '"' : "";
+            tbody += "<td" + cls + ">" + fmtInline(r[ci] != null ? r[ci] : "") + "</td>";
+          }
+          tbody += "</tr>";
+        }
+        out += '<div class="md-tw"><table class="md-tbl"><thead><tr>' + thead + "</tr></thead><tbody>" + tbody + "</tbody></table></div>";
+        continue;
+      }
+
+      if (/^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) { closeAllLists(); out += "<hr/>"; continue; }
+
+      const hm = line.match(/^[ \t]{0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/);
+      if (hm) { closeAllLists(); out += "<h" + hm[1].length + ">" + fmtInline(hm[2]) + "</h" + hm[1].length + ">"; continue; }
+
+      const bq = line.match(/^[ \t]{0,3}>[ \t]?(.*)$/);
+      if (bq) {
+        closeAllLists();
+        const bqLines = [bq[1]];
+        while (li + 1 < lines.length) {
+          const nxt = lines[li + 1].trimEnd().match(/^[ \t]{0,3}>[ \t]?(.*)$/);
+          if (!nxt) break;
+          bqLines.push(nxt[1]);
+          li++;
+        }
+        out += "<blockquote>" + bqLines.map((l) => fmtInline(l)).join("<br/>") + "</blockquote>";
+        continue;
+      }
+
+      const um = line.match(/^([ \t]*)([-*+•])[ \t]+(.*)$/);
+      if (um) { pushListItem("ul", um[1].replace(/\t/g, "  ").length, um[3]); continue; }
+
+      const om = line.match(/^([ \t]*)(\d+)[.)][ \t]+(.*)$/);
+      if (om) { pushListItem("ol", om[1].replace(/\t/g, "  ").length, om[3]); continue; }
+
+      closeAllLists();
+      out += "<p>" + fmtInline(line) + "</p>";
     }
+
+    closeAllLists();
     return out;
   }
 
@@ -569,8 +911,11 @@
       btn.onclick = onAction;
     } else {
       btn.style.display = "none";
+      btn.onclick = null;
     }
   }
+
+  $("btn-alert-close").addEventListener("click", () => showAlertBanner(""));
 
   function handleStaleToken() {
     if (tokenExpired) return;
@@ -581,7 +926,7 @@
     if (ssePill) { ssePill.textContent = "SSE: server restarted"; ssePill.className = "sse-pill warn"; }
     const draft = ($("prompt-input").value || "").trim();
     const isActiveBusy = activeSessionId && busySessionIds.has(activeSessionId);
-    if (!isActiveBusy && !draft && !attachments.length && uploadingCount === 0) {
+    if (!isActiveBusy && !draft && !attachments.length && uploadingCount === 0 && !pendingGoQueue.length) {
       setTimeout(() => window.location.reload(), 250);
       return;
     }
@@ -594,17 +939,59 @@
   }
 
   async function api(path, opts = {}) {
-    const headers = Object.assign({ "X-Neon-CSRF": CSRF }, opts.headers || {});
-    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    const resp = await fetch(path, Object.assign({}, opts, { headers }));
-    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
-    if (resp.status === 403 && String(data.error || "").toLowerCase().includes("csrf")) {
-      handleStaleToken();
+    const suppressBanner = Boolean(opts.suppressBanner);
+    const fetchOpts = Object.assign({}, opts);
+    delete fetchOpts.suppressBanner;
+    const headers = Object.assign({ "X-Neon-CSRF": CSRF }, fetchOpts.headers || {});
+    if (fetchOpts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    try {
+      const resp = await fetch(path, Object.assign({}, fetchOpts, { headers }));
+      const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+      data._status = resp.status;
+      if (resp.status === 403 && /csrf|token/i.test(String(data.error || ""))) {
+        handleStaleToken();
+        return data;
+      }
+      if ((!resp.ok || data.ok === false) && !suppressBanner && !tokenExpired) {
+        showAlertBanner(data.error || `Request to ${path} failed (HTTP ${resp.status})`, "err");
+      }
+      return data;
+    } catch (err) {
+      const msg = (err && err.message) ? err.message : "Network error contacting local Neon Studio server";
+      if (!suppressBanner && !tokenExpired) showAlertBanner(msg, "err");
+      return { ok: false, error: msg, _status: 0, _networkError: true };
     }
-    return data;
   }
 
-  function appendChatNode(cls, headText, bodyText, attachmentsList = null) {
+  async function copyTextWithFallback(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try { await navigator.clipboard.writeText(text); return true; } catch (_) {}
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isNearBottom(el) {
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) < 80;
+  }
+
+  function appendChatNode(cls, headText, bodyText, attachmentsList = null, shouldScroll = true) {
+    const area = $("chat-area");
+    const stick = shouldScroll && isNearBottom(area);
     const div = document.createElement("div");
     div.className = "msg " + cls;
     const head = document.createElement("div");
@@ -628,31 +1015,53 @@
     }
     div.appendChild(head);
     div.appendChild(body);
-    $("chat-area").appendChild(div);
-    $("chat-area").scrollTop = $("chat-area").scrollHeight;
+    area.appendChild(div);
+    if (stick) area.scrollTop = area.scrollHeight;
   }
 
-  $("chat-area").addEventListener("click", (ev) => {
+  function recordLiveEvent(sid, type, bodyText, opts = {}) {
+    const targetSid = sid || activeSessionId || "__global__";
+    const cls = opts.cls || "event";
+    const seq = typeof opts.seq === "number" ? opts.seq : null;
+    const ts = opts.ts_utc || new Date().toISOString();
+    if (!sessionLiveEvents[targetSid]) sessionLiveEvents[targetSid] = [];
+    const list = sessionLiveEvents[targetSid];
+    if (seq !== null && list.some((e) => e.seq === seq)) return;
+    const head = `${type} · ${ts}`;
+    const entry = { seq, type, cls, head, body: String(bodyText || ""), ts_utc: ts };
+    list.push(entry);
+    if (list.length > 150) list.splice(0, list.length - 150);
+    if (!sid || sid === activeSessionId) {
+      appendChatNode(cls, head, entry.body, null, true);
+    }
+  }
+
+  $("chat-area").addEventListener("click", async (ev) => {
     const btn = ev.target.closest(".copy-code-btn");
     if (!btn) return;
     const card = btn.closest(".code-card");
     const code = card ? card.querySelector("code") : null;
     if (!code) return;
-    navigator.clipboard.writeText(code.textContent || "").then(() => {
-      const prev = btn.textContent;
-      btn.textContent = "Copied!";
-      setTimeout(() => { btn.textContent = prev; }, 1200);
-    }).catch(() => {});
+    const ok = await copyTextWithFallback(code.textContent || "");
+    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    btn.textContent = ok ? "Copied!" : "Copy failed";
+    btn._copyTimer = setTimeout(() => {
+      btn.textContent = "Copy";
+      btn._copyTimer = null;
+    }, 1200);
   });
 
   function updateLiveActivity() {
     const bar = $("live-activity");
-    const msg = activeSessionId ? (activityBySid[activeSessionId] || "") : "";
+    const isBusy = Boolean(activeSessionId && (busySessionIds.has(activeSessionId) || sendInFlightSids.has(activeSessionId)));
+    const msg = activeSessionId ? (activityBySid[activeSessionId] || (isBusy ? "Running turn..." : "")) : "";
     const uploadingMsg = uploadingCount > 0 ? `Uploading attachment (${uploadingCount})...` : "";
     const txt = uploadingMsg || msg;
     bar.textContent = txt;
     bar.classList.toggle("active", Boolean(txt));
-    $("btn-send").disabled = uploadingCount > 0;
+    const sendBtn = $("btn-send");
+    sendBtn.disabled = uploadingCount > 0 || isBusy;
+    sendBtn.title = isBusy ? "Session is currently busy — wait for completion or click Stop" : "Send message";
   }
 
   function reconcileBusySessions(newBusyArr) {
@@ -662,9 +1071,109 @@
     for (const sid of Object.keys(activityBySid)) {
       if (!nextSet.has(sid)) delete activityBySid[sid];
     }
+    renderSessions();
     updateLiveActivity();
     if (wasActiveBusy && activeSessionId && !nextSet.has(activeSessionId)) {
-      loadSessions().catch(() => {});
+      refreshSessionById(activeSessionId).catch(() => {});
+    }
+  }
+
+  function formatTtlRemaining(expiresAtMs) {
+    if (!expiresAtMs) return "";
+    const remSec = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000));
+    if (remSec <= 0) return "expired";
+    return remSec >= 60 ? `${Math.ceil(remSec / 60)}m` : `${remSec}s`;
+  }
+
+  function setActiveGoScope(sid, scopeInfo) {
+    if (!sid) return;
+    if (!scopeInfo || !scopeInfo.scope || scopeInfo.scope === "once") {
+      delete activeGoScopesBySid[sid];
+      return;
+    }
+    const ttlSec = typeof scopeInfo.ttl_seconds === "number" && scopeInfo.ttl_seconds > 0
+      ? scopeInfo.ttl_seconds
+      : (scopeInfo.scope === "session_files" ? SESSION_FILES_DEFAULT_TTL_S : null);
+    let expiresAtMs = null;
+    if (typeof scopeInfo.expires_at === "number") {
+      expiresAtMs = scopeInfo.expires_at > 1e12 ? scopeInfo.expires_at : scopeInfo.expires_at * 1000;
+    } else if (typeof scopeInfo.expires_at === "string" && scopeInfo.expires_at) {
+      const parsed = Date.parse(scopeInfo.expires_at);
+      if (!Number.isNaN(parsed)) expiresAtMs = parsed;
+    } else if (ttlSec) {
+      expiresAtMs = Date.now() + ttlSec * 1000;
+    }
+    activeGoScopesBySid[sid] = {
+      scope: scopeInfo.scope,
+      path_prefix: String(scopeInfo.path_prefix || "").trim(),
+      ttl_seconds: ttlSec,
+      expires_at_ms: expiresAtMs,
+    };
+  }
+
+  function hydrateGoScopesFromServer(scopesMap) {
+    if (!scopesMap || typeof scopesMap !== "object") return;
+    for (const [sid, raw] of Object.entries(scopesMap)) {
+      if (!raw || typeof raw !== "object") continue;
+      if (raw.session_all) {
+        setActiveGoScope(sid, { scope: "session_all" });
+      } else if (raw.session_files) {
+        const sf = typeof raw.session_files === "object" ? raw.session_files : {};
+        setActiveGoScope(sid, {
+          scope: "session_files",
+          path_prefix: sf.path_prefix || raw.path_prefix || "",
+          ttl_seconds: sf.ttl_seconds || raw.ttl_seconds || SESSION_FILES_DEFAULT_TTL_S,
+          expires_at: sf.expires_at || raw.expires_at || null,
+        });
+      } else if (Array.isArray(raw.turn_files) && raw.turn_files.length) {
+        setActiveGoScope(sid, { scope: "turn_files" });
+      } else if (raw.scope && raw.scope !== "once") {
+        setActiveGoScope(sid, raw);
+      } else {
+        delete activeGoScopesBySid[sid];
+      }
+    }
+  }
+
+  function getActiveGoScope(sid) {
+    if (!sid) return null;
+    const entry = activeGoScopesBySid[sid];
+    if (!entry) return null;
+    if (entry.expires_at_ms && Date.now() >= entry.expires_at_ms) {
+      delete activeGoScopesBySid[sid];
+      return null;
+    }
+    return entry;
+  }
+
+  function renderGoScopeControls() {
+    const badge = $("go-scope-badge");
+    const revokeBtn = $("btn-revoke-go");
+    const pendingBtn = $("btn-pending-go");
+    const info = getActiveGoScope(activeSessionId);
+
+    if (info) {
+      const parts = [info.scope];
+      if (info.expires_at_ms) parts.push(formatTtlRemaining(info.expires_at_ms));
+      if (info.path_prefix) parts.push(info.path_prefix);
+      badge.textContent = "GO: " + parts.join(" · ");
+      badge.title = `Active GO scope: ${parts.join(" · ")}`;
+      badge.classList.add("active");
+      revokeBtn.disabled = false;
+      revokeBtn.title = "Instantly revoke active scoped GO grant for this session";
+    } else {
+      badge.textContent = "";
+      badge.classList.remove("active");
+      revokeBtn.disabled = true;
+      revokeBtn.title = "No active GO scope to revoke for this session";
+    }
+
+    const modalOpen = $("go-modal").classList.contains("open");
+    if (pendingGoQueue.length > 0 && !modalOpen) {
+      pendingBtn.textContent = `Pending GO (${pendingGoQueue.length})`;
+      pendingBtn.classList.add("show");
+    } else {
+      pendingBtn.classList.remove("show");
     }
   }
 
@@ -742,13 +1251,24 @@
     return `screenshot-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
   }
 
+  function setMobileSidebarOpen(open) {
+    $("sidebar").classList.toggle("open", Boolean(open));
+    $("sidebar-backdrop").classList.toggle("open", Boolean(open));
+  }
+
+  $("btn-mobile-menu").onclick = () => setMobileSidebarOpen(!$("sidebar").classList.contains("open"));
+  $("sidebar-backdrop").onclick = () => setMobileSidebarOpen(false);
+
   function renderSessions() {
     const list = $("sessions-list");
     list.textContent = "";
     for (const s of sessions) {
       const item = document.createElement("div");
       item.className = "session-item" + (s.id === activeSessionId ? " active" : "");
-      item.onclick = () => selectSession(s.id);
+      item.onclick = () => {
+        selectSession(s.id);
+        setMobileSidebarOpen(false);
+      };
       const meta = document.createElement("div");
       meta.className = "session-meta";
       const title = document.createElement("div");
@@ -761,12 +1281,17 @@
       meta.appendChild(title);
       meta.appendChild(sub);
       const del = document.createElement("button");
+      del.type = "button";
       del.textContent = "x";
       del.title = "Delete tab";
       del.onclick = async (e) => {
         e.stopPropagation();
-        await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
-        await loadSessions();
+        const r = await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+        if (r && r.ok) {
+          delete sessionLiveEvents[s.id];
+          delete activeGoScopesBySid[s.id];
+          await loadSessions();
+        }
       };
       item.appendChild(meta);
       item.appendChild(del);
@@ -774,25 +1299,105 @@
     }
   }
 
-  function renderActiveSession() {
+  function renderActiveSession(force = false) {
     const area = $("chat-area");
-    area.textContent = "";
     const s = sessions.find((x) => x.id === activeSessionId);
-    if (!s) return;
+    if (!s) {
+      area.textContent = "";
+      lastRenderedSig = "";
+      renderGoScopeControls();
+      return;
+    }
     $("sel-role").value = s.role;
-    $("sel-role").disabled = DEFAULT_ROLE === "auditor";
+    $("sel-role").disabled = serverLockedRo || DEFAULT_ROLE === "auditor";
     $("sel-model").value = s.model;
     $("sel-reasoning").value = s.reasoning;
     $("sel-web-tool").value = s.web_tool || "none";
-    for (const m of s.messages || []) {
-      const cls = m.role === "user" ? "user" : m.role === "error" ? "error" : "assistant";
-      appendChatNode(cls, `${m.role} · ${m.ts_utc || ""}`, m.content || "", m.attachments || null);
+
+    const msgs = s.messages || [];
+    const evts = sessionLiveEvents[s.id] || [];
+    const sig = `${s.id}|m:${msgs.length}|last:${msgs.length ? (msgs[msgs.length - 1].ts_utc || "") + ":" + String(msgs[msgs.length - 1].content || "").length : ""}|e:${evts.length}`;
+    if (!force && sig === lastRenderedSig) {
+      updateLiveActivity();
+      renderGoScopeControls();
+      return;
     }
+
+    const wasNearBottom = isNearBottom(area) || force;
+    const prevScrollTop = area.scrollTop;
+    area.textContent = "";
+
+    const timeline = [];
+    msgs.forEach((m, idx) => timeline.push({ kind: "msg", order: idx, ts: m.ts_utc ? Date.parse(m.ts_utc) : 0, data: m }));
+    evts.forEach((e, idx) => timeline.push({ kind: "evt", order: idx, ts: e.ts_utc ? Date.parse(e.ts_utc) : Number.MAX_SAFE_INTEGER, data: e }));
+    timeline.sort((a, b) => {
+      const ta = Number.isNaN(a.ts) ? 0 : a.ts;
+      const tb = Number.isNaN(b.ts) ? 0 : b.ts;
+      if (ta !== tb) return ta - tb;
+      if (a.kind !== b.kind) return a.kind === "msg" ? -1 : 1;
+      return a.order - b.order;
+    });
+
+    for (const item of timeline) {
+      if (item.kind === "msg") {
+        const m = item.data;
+        const cls = m.role === "user" ? "user" : m.role === "error" ? "error" : "assistant";
+        appendChatNode(cls, `${m.role} · ${m.ts_utc || ""}`, m.content || "", m.attachments || null, false);
+      } else {
+        const e = item.data;
+        appendChatNode(e.cls || "event", e.head, e.body, null, false);
+      }
+    }
+
+    if (wasNearBottom) area.scrollTop = area.scrollHeight;
+    else area.scrollTop = prevScrollTop;
+    lastRenderedSig = sig;
     updateLiveActivity();
+    renderGoScopeControls();
+  }
+
+  async function hydrateSettings() {
+    const res = await api("/api/settings", { suppressBanner: true });
+    if (res && res.ok && res.settings) {
+      const st = res.settings;
+      serverLockedRo = Boolean(st.locked_ro) || DEFAULT_ROLE === "auditor";
+      if (st.role) $("sel-role").value = st.role;
+      $("sel-role").disabled = serverLockedRo;
+      if (st.model) $("sel-model").value = st.model;
+      if (st.reasoning) $("sel-reasoning").value = st.reasoning;
+      if (st.web_tool) $("sel-web-tool").value = st.web_tool;
+    }
+  }
+
+  async function refreshSessionById(sid) {
+    if (!sid) return;
+    const res = await api(`/api/sessions/${encodeURIComponent(sid)}`, { suppressBanner: true });
+    if (!res || !res.ok || !res.session) {
+      if (res && res._status === 404) {
+        sessions = sessions.filter((s) => s.id !== sid);
+        if (activeSessionId === sid) {
+          activeSessionId = sessions[0] ? sessions[0].id : null;
+          renderActiveSession(true);
+        }
+        renderSessions();
+      }
+      return;
+    }
+    const updated = res.session;
+    const idx = sessions.findIndex((s) => s.id === updated.id);
+    if (idx >= 0) sessions[idx] = updated;
+    else sessions.push(updated);
+    if (updated.status === "running") busySessionIds.add(updated.id);
+    else busySessionIds.delete(updated.id);
+    if (updated.active_go_scopes) hydrateGoScopesFromServer({ [updated.id]: updated.active_go_scopes });
+    renderSessions();
+    if (updated.id === activeSessionId) renderActiveSession(false);
+    else renderGoScopeControls();
   }
 
   async function loadSessions() {
     const data = await api("/api/sessions");
+    if (!data || !data.ok) return;
     sessions = data.sessions || [];
     if (!sessions.length) {
       const prefs = loadLocalPrefs() || {};
@@ -800,13 +1405,13 @@
         method: "POST",
         body: JSON.stringify({
           title: "Tab 1",
-          role: prefs.role,
-          model: prefs.model,
-          reasoning: prefs.reasoning,
-          web_tool: prefs.web_tool || "none",
+          role: $("sel-role").value || prefs.role,
+          model: $("sel-model").value || prefs.model,
+          reasoning: $("sel-reasoning").value || prefs.reasoning,
+          web_tool: $("sel-web-tool").value || prefs.web_tool || "none",
         }),
       });
-      if (created.session) sessions = [created.session];
+      if (created && created.session) sessions = [created.session];
     }
     let savedSid = null;
     try { savedSid = localStorage.getItem(LAST_SID_KEY); } catch (_) {}
@@ -816,39 +1421,177 @@
     for (const s of sessions) {
       if (s.status === "running") busySessionIds.add(s.id);
       else busySessionIds.delete(s.id);
+      if (s.active_go_scopes) hydrateGoScopesFromServer({ [s.id]: s.active_go_scopes });
     }
     renderSessions();
-    renderActiveSession();
+    renderActiveSession(true);
   }
 
   function selectSession(id) {
     activeSessionId = id;
     try { localStorage.setItem(LAST_SID_KEY, id); } catch (_) {}
     renderSessions();
-    renderActiveSession();
+    renderActiveSession(true);
+    refreshSessionById(id).catch(() => {});
+  }
+
+  function updateGoScopeUi() {
+    const scope = $("go-scope").value;
+    const detail = $("go-scope-detail");
+    const prefixRow = $("go-prefix-row");
+    const req = pendingGoQueue[0];
+    const reqTtl = req && typeof req.ttl_seconds === "number" ? req.ttl_seconds : SESSION_FILES_DEFAULT_TTL_S;
+    const ttlMins = Math.max(1, Math.round(reqTtl / 60));
+
+    if (scope === "session_files") {
+      prefixRow.classList.add("show");
+      detail.textContent = `Scope: session_files · Lease TTL: ${ttlMins}m (${reqTtl}s) · Optional path_prefix restricts auto-approval to matching relative paths (secrets & path-jail still enforced).`;
+    } else if (scope === "turn_files") {
+      prefixRow.classList.remove("show");
+      detail.textContent = "Scope: turn_files · Auto-approves file writes/patches/renames for the current turn only.";
+    } else if (scope === "session_all") {
+      prefixRow.classList.remove("show");
+      detail.textContent = "Scope: session_all · Auto-approves file and shell actions for this session until revoked via 'Revoke GO'.";
+    } else {
+      prefixRow.classList.remove("show");
+      detail.textContent = "Scope: once · Single-use approval for this exact step only (safest default).";
+    }
+  }
+
+  function setGoError(msg) {
+    const box = $("go-err-box");
+    box.textContent = msg || "";
+    box.classList.toggle("show", Boolean(msg));
+  }
+
+  function setGoButtonsDisabled(disabled) {
+    $("btn-go-approve").disabled = disabled;
+    $("btn-go-deny").disabled = disabled;
+    $("go-scope").disabled = disabled;
+    $("go-path-prefix").disabled = disabled;
+  }
+
+  function updateGoQueueBadge() {
+    const qb = $("go-queue-badge");
+    if (pendingGoQueue.length > 1) {
+      qb.textContent = `+${pendingGoQueue.length - 1} queued`;
+      qb.style.display = "inline-block";
+    } else {
+      qb.style.display = "none";
+    }
+  }
+
+  function removePendingGoById(goId) {
+    if (!goId) return;
+    const before = pendingGoQueue.length;
+    pendingGoQueue = pendingGoQueue.filter((x) => x.go_id !== goId);
+    if (pendingGoQueue.length !== before) {
+      if (currentGoId === goId) {
+        currentGoId = null;
+        showNextGoModal();
+      } else {
+        updateGoQueueBadge();
+        renderGoScopeControls();
+      }
+    }
   }
 
   function showNextGoModal() {
+    setGoError("");
     if (!pendingGoQueue.length) {
+      currentGoId = null;
       $("go-modal").classList.remove("open");
+      setGoButtonsDisabled(false);
+      renderGoScopeControls();
       return;
     }
     const req = pendingGoQueue[0];
-    $("go-meta").textContent = `${req.tool} (${req.category})`;
+    currentGoId = req.go_id;
+    const metaParts = [`${req.tool || "tool"} (${req.category || "mutating"})`];
+    if (typeof req.ttl_seconds === "number") metaParts.push(`TTL ${Math.round(req.ttl_seconds / 60)}m`);
+    if (req.path_prefix) metaParts.push(`prefix:${req.path_prefix}`);
+    $("go-meta").textContent = metaParts.join(" · ");
     $("go-target").textContent = req.target || "";
-    $("go-preview").textContent = req.preview || "";
+    const previewText = String(req.preview || "");
+    $("go-preview").textContent = previewText;
+
+    const truncBox = $("go-trunc-warn");
+    const isTruncated =
+      Boolean(req.preview_truncated) ||
+      Boolean(req.truncated) ||
+      (typeof req.preview_total_chars === "number" && req.preview_total_chars > previewText.length) ||
+      /\[(?:preview\s+)?truncated/i.test(previewText);
+    if (isTruncated) {
+      const extra = [];
+      if (typeof req.preview_total_lines === "number") extra.push(`${req.preview_total_lines} total lines`);
+      if (typeof req.preview_total_chars === "number") extra.push(`${req.preview_total_chars} total chars`);
+      else if (typeof req.preview_total_bytes === "number") extra.push(`${req.preview_total_bytes} total bytes`);
+      truncBox.textContent = "WARNING: GO preview is truncated" + (extra.length ? ` (${extra.join(", ")})` : "") + ". Inspect target carefully before approving.";
+      truncBox.classList.add("show");
+    } else {
+      truncBox.textContent = "";
+      truncBox.classList.remove("show");
+    }
+
     $("go-scope").value = "once";
+    $("go-path-prefix").value = req.path_prefix ? String(req.path_prefix) : "";
+    updateGoScopeUi();
+    updateGoQueueBadge();
+    setGoButtonsDisabled(goInFlight);
     $("go-modal").classList.add("open");
+    renderGoScopeControls();
   }
 
+  $("go-scope").addEventListener("change", updateGoScopeUi);
+  $("btn-pending-go").addEventListener("click", () => { if (pendingGoQueue.length > 0) showNextGoModal(); });
+
   async function decideGo(approved) {
-    const req = pendingGoQueue.shift();
-    if (!req) return;
-    await api(`/api/go/${encodeURIComponent(req.go_id)}/decide`, {
-      method: "POST",
-      body: JSON.stringify({ approved, scope: $("go-scope").value }),
-    });
-    showNextGoModal();
+    if (goInFlight) return;
+    const req = pendingGoQueue.find((x) => x.go_id === currentGoId) || pendingGoQueue[0];
+    if (!req || !req.go_id) return;
+    const goId = req.go_id;
+    const scope = $("go-scope").value || "once";
+    const pathPrefix = scope === "session_files" ? ($("go-path-prefix").value || "").trim() : "";
+
+    goInFlight = true;
+    setGoError("");
+    setGoButtonsDisabled(true);
+
+    try {
+      const payload = { approved: Boolean(approved), scope };
+      if (scope === "session_files") {
+        payload.ttl_seconds = typeof req.ttl_seconds === "number" ? req.ttl_seconds : SESSION_FILES_DEFAULT_TTL_S;
+        if (pathPrefix) payload.path_prefix = pathPrefix;
+      }
+      const r = await api(`/api/go/${encodeURIComponent(goId)}/decide`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+        suppressBanner: true,
+      });
+
+      if (r && (r.ok || r._status === 404)) {
+        if (r.ok && approved && scope !== "once" && req.session_id) {
+          setActiveGoScope(req.session_id, {
+            scope,
+            path_prefix: r.path_prefix != null ? r.path_prefix : pathPrefix,
+            ttl_seconds: r.ttl_seconds != null ? r.ttl_seconds : payload.ttl_seconds,
+            expires_at: r.expires_at || null,
+          });
+        }
+        if (r._status === 404 && !r.ok) {
+          showAlertBanner(`GO request ${goId} already resolved or expired on server.`, "warn");
+        }
+        removePendingGoById(goId);
+        renderGoScopeControls();
+      } else {
+        const errMsg = (r && r.error) ? r.error : "Failed to submit GO decision. Please retry.";
+        setGoError(errMsg);
+        showAlertBanner(`GO decision failed (${goId}): ${errMsg}`, "err");
+      }
+    } finally {
+      goInFlight = false;
+      setGoButtonsDisabled(false);
+    }
   }
 
   function renderUsage(u) {
@@ -857,12 +1600,50 @@
     const w = typeof u.weekly_pct === "number" ? u.weekly_pct : null;
     $("usage-5h").textContent = c !== null ? `${c}%` : "--%";
     $("usage-week").textContent = w !== null ? `${w}%` : "--%";
-    $("bar-5h").style.width = `${c !== null ? Math.min(100, c) : 0}%`;
-    $("bar-week").style.width = `${w !== null ? Math.min(100, w) : 0}%`;
+
+    const bar5h = $("bar-5h");
+    const barWk = $("bar-week");
+    bar5h.style.width = `${c !== null ? Math.min(100, Math.max(0, c)) : 0}%`;
+    barWk.style.width = `${w !== null ? Math.min(100, Math.max(0, w)) : 0}%`;
+
+    const brakeObj = u.auto_brake && typeof u.auto_brake === "object" ? u.auto_brake : null;
+    const threshold = (brakeObj && typeof brakeObj.threshold === "number")
+      ? brakeObj.threshold
+      : (typeof u.auto_brake_threshold === "number" ? u.auto_brake_threshold : 85);
+    const brakeActive = brakeObj
+      ? Boolean(brakeObj.active)
+      : (typeof u.auto_brake_active === "boolean" ? u.auto_brake_active : (c !== null && c >= threshold));
+
+    bar5h.className = "bar-fill" + (brakeActive ? " danger" : (c !== null && c >= 75 ? " warn" : ""));
+    barWk.className = "bar-fill blue" + (w !== null && w >= 90 ? " danger" : (w !== null && w >= 75 ? " warn" : ""));
+
+    $("usage-5h-reset").textContent = u.current_reset ? `resets: ${u.current_reset}` : "reset: --";
+    $("usage-week-reset").textContent = u.weekly_reset ? `resets: ${u.weekly_reset}` : "reset: --";
+    const burn = typeof u.burn_rate_pct_per_hour === "number" ? `${u.burn_rate_pct_per_hour.toFixed(1)}%/h` : "--%/h";
+    $("usage-burn").textContent = `Burn: ${burn}`;
+
+    const pill = $("usage-brake-pill");
+    if (brakeActive) {
+      pill.textContent = `AUTO-BRAKE >=${threshold}%`;
+      pill.className = "usage-brake active";
+      pill.title = (brakeObj && brakeObj.reason) || `5h quota reached ${c}% (threshold ${threshold}%)`;
+    } else {
+      pill.textContent = `Brake @${threshold}%: OK`;
+      pill.className = "usage-brake";
+      pill.title = `Auto-brake armed at ${threshold}% 5h quota`;
+    }
+
+    const alertsEl = $("usage-alerts");
+    const alerts = Array.isArray(u.alerts) ? u.alerts : [];
+    const alertLines = alerts.map((a) => typeof a === "string" ? a : `${a.bucket || "quota"} reached ${a.current_pct}% (>=${a.threshold_pct}%)`);
+    if (brakeActive && brakeObj && brakeObj.reason && !alertLines.includes(brakeObj.reason)) alertLines.unshift(brakeObj.reason);
+    alertsEl.textContent = alertLines.join(" · ");
+    alertsEl.classList.toggle("show", alertLines.length > 0);
   }
 
   async function loadLedger() {
     const data = await api("/api/ledger?limit=80");
+    if (!data || !data.ok) return;
     const v = data.verify || {};
     $("ledger-status").textContent = `Chain: ${v.ok ? "VERIFIED PASS" : "TAMPERED"} · ${v.count || 0} events · head ${(v.head_hash || "").slice(0, 14)}...`;
     const body = $("ledger-body");
@@ -875,11 +1656,13 @@
       row.appendChild(line);
       if (ev.rollback && String(ev.rollback).startsWith("bak-")) {
         const rb = document.createElement("button");
+        rb.type = "button";
         rb.textContent = `Rollback (${ev.rollback})`;
         rb.style.marginTop = "6px";
         rb.onclick = async () => {
           const r = await api("/api/rollback", { method: "POST", body: JSON.stringify({ backup_id: ev.rollback, session_id: activeSessionId || "" }) });
-          appendChatNode("event", "rollback", JSON.stringify(r));
+          const summary = r.ok ? `Rolled back ${r.target || ev.target || ev.rollback} successfully.` : `Rollback failed: ${r.error || "unknown error"}`;
+          recordLiveEvent(activeSessionId, "rollback", summary, { cls: r.ok ? "event" : "error" });
           await loadLedger();
         };
         row.appendChild(rb);
@@ -898,16 +1681,38 @@
 
   async function refreshHealth() {
     if (tokenExpired) return;
-    try {
-      const h = await api("/api/health");
-      if (h && h.state) {
-        reconcileBusySessions(h.state.busy_sessions);
-        syncOnboardingBanner(h.state);
+    const h = await api("/api/health", { suppressBanner: true });
+    if (!h || !h.ok) return;
+    if (h.state) {
+      reconcileBusySessions(h.state.busy_sessions);
+      syncOnboardingBanner(h.state);
+      if (h.state.active_go_scopes || h.state.go_scopes) {
+        hydrateGoScopesFromServer(h.state.active_go_scopes || h.state.go_scopes);
       }
-      if (h && h.killswitch && h.killswitch.halted) {
-        showAlertBanner(`Killswitch active: ${h.killswitch.error || "halted"}`, "err");
+      if (Array.isArray(h.state.pending_go)) {
+        const serverIds = new Set(h.state.pending_go.map((g) => g.go_id));
+        pendingGoQueue = pendingGoQueue.filter((g) => serverIds.has(g.go_id));
+        for (const g of h.state.pending_go) {
+          if (!pendingGoQueue.some((x) => x.go_id === g.go_id)) pendingGoQueue.push(g);
+        }
+        if (!pendingGoQueue.length && $("go-modal").classList.contains("open")) showNextGoModal();
       }
-    } catch (_) {}
+    }
+    if (h.killswitch && h.killswitch.halted) {
+      showAlertBanner(`Killswitch active: ${h.killswitch.error || "halted"}`, "err");
+    }
+    renderGoScopeControls();
+  }
+
+  function formatSwarmEvent(evt) {
+    if (evt.message) return String(evt.message);
+    if (evt.type === "swarm_stage") {
+      const stageLbl = evt.stage != null ? `Stage ${evt.stage}` : "Swarm stage";
+      return evt.name ? `${stageLbl}: ${evt.name}` : stageLbl;
+    }
+    if (evt.type === "swarm_completed") return evt.verdict ? `Swarm completed — ${evt.verdict}` : "3-stage swarm completed.";
+    if (evt.type === "swarm_failed") return evt.error ? `Swarm failed: ${evt.error}` : "Swarm failed.";
+    return evt.type;
   }
 
   function connectSSE() {
@@ -931,13 +1736,11 @@
       const pill = $("sse-status");
       pill.textContent = "SSE: reconnecting...";
       pill.className = "sse-pill warn";
-      try {
-        const r = await fetch("/api/settings", { headers: { "X-Neon-CSRF": CSRF } });
-        if (r.status === 403) {
-          handleStaleToken();
-          return;
-        }
-      } catch (_) {}
+      const probe = await api("/api/settings", { suppressBanner: true });
+      if (tokenExpired || (probe && probe._status === 403)) {
+        handleStaleToken();
+        return;
+      }
       if (!tokenExpired && es.readyState === EventSource.CLOSED && !sseReconnectTimer) {
         sseReconnectTimer = setTimeout(() => { sseReconnectTimer = null; connectSSE(); }, 2000);
       }
@@ -949,6 +1752,10 @@
         if (snap && snap.state) {
           reconcileBusySessions(snap.state.busy_sessions);
           syncOnboardingBanner(snap.state);
+          if (snap.state.active_go_scopes || snap.state.go_scopes) {
+            hydrateGoScopesFromServer(snap.state.active_go_scopes || snap.state.go_scopes);
+            renderGoScopeControls();
+          }
         }
       } catch (_) {}
     });
@@ -960,56 +1767,103 @@
           if (!Number.isNaN(parsedSeq) && parsedSeq > lastEventSeq) lastEventSeq = parsedSeq;
         }
         const evt = JSON.parse(e.data);
-        if (typeof evt.seq === "number" && evt.seq > lastEventSeq) lastEventSeq = evt.seq;
+        const evtSeq = typeof evt.seq === "number" ? evt.seq : null;
+        if (evtSeq !== null && evtSeq > lastEventSeq) lastEventSeq = evtSeq;
+        const sid = evt.session_id || null;
+        const ts = evt.ts_utc || null;
 
         if (evt.type === "go_requested") {
           if (!pendingGoQueue.some((x) => x.go_id === evt.go_id)) pendingGoQueue.push(evt);
-          showNextGoModal();
+          if (!$("go-modal").classList.contains("open")) showNextGoModal();
+          else { updateGoQueueBadge(); renderGoScopeControls(); }
+        } else if (evt.type === "go_decided") {
+          removePendingGoById(evt.go_id);
+          if (evt.approved && evt.scope && evt.scope !== "once" && sid) {
+            setActiveGoScope(sid, {
+              scope: evt.scope,
+              path_prefix: evt.path_prefix || "",
+              ttl_seconds: evt.ttl_seconds,
+              expires_at: evt.expires_at || null,
+            });
+          }
+          renderGoScopeControls();
+          const detail = [
+            evt.approved ? "APPROVED" : "DENIED",
+            `scope=${evt.scope || "once"}`,
+            evt.path_prefix ? `prefix=${evt.path_prefix}` : "",
+            typeof evt.ttl_seconds === "number" ? `ttl=${Math.round(evt.ttl_seconds / 60)}m` : "",
+          ].filter(Boolean).join(" · ");
+          recordLiveEvent(sid, "go_decided", detail, { seq: evtSeq, ts_utc: ts });
+        } else if (evt.type === "go_timeout") {
+          removePendingGoById(evt.go_id);
+          renderGoScopeControls();
+          recordLiveEvent(sid, "go_timeout", `GO request ${evt.go_id || ""} timed out (fail-closed denied).`, { cls: "error", seq: evtSeq, ts_utc: ts });
+        } else if (evt.type === "go_scope_revoked") {
+          if (sid) delete activeGoScopesBySid[sid];
+          else activeGoScopesBySid = {};
+          renderGoScopeControls();
+          recordLiveEvent(sid, "go_scope_revoked", evt.message || "Scoped GO grant revoked for this session.", { seq: evtSeq, ts_utc: ts });
         } else if (evt.type === "usage_updated") {
           renderUsage(evt.usage);
         } else if (evt.type === "signin_completed") {
           $("onboarding-banner").classList.remove("show");
-          appendChatNode("event", "signin_completed", evt.message || "Signed in to Google Gemini!");
+          recordLiveEvent(sid, "signin_completed", evt.message || "Signed in to Google Gemini!", { seq: evtSeq, ts_utc: ts });
         } else if (evt.type === "signin_required") {
           $("onboarding-banner").classList.add("show");
-          appendChatNode("event", "signin_required", evt.message || "Google sign-in required.");
+          recordLiveEvent(sid, "signin_required", evt.message || "Google sign-in required.", { seq: evtSeq, ts_utc: ts });
         } else if (evt.type === "turn_step") {
-          if (evt.session_id) {
-            busySessionIds.add(evt.session_id);
-            activityBySid[evt.session_id] = `Awaiting Web Gemini (${evt.model || "Neon"}, step ${evt.round || 1})...`;
+          if (sid) {
+            busySessionIds.add(sid);
+            activityBySid[sid] = `Awaiting Web Gemini (${evt.model || "Neon"}, step ${evt.round || 1})...`;
             renderSessions();
             updateLiveActivity();
           }
         } else if (evt.type === "tool_call") {
-          if (evt.session_id && evt.call) {
-            activityBySid[evt.session_id] = `Running tool: ${evt.call.tool}...`;
+          if (sid && evt.call) {
+            activityBySid[sid] = `Running tool: ${evt.call.tool}...`;
             updateLiveActivity();
           }
-          if (!evt.session_id || evt.session_id === activeSessionId) {
-            appendChatNode("event", "tool_call", `${evt.call.tool}(${JSON.stringify(evt.call.args || {})})`);
-          }
+          const callTxt = evt.call ? `${evt.call.tool}(${JSON.stringify(evt.call.args || {})})` : (evt.message || "tool_call");
+          recordLiveEvent(sid, "tool_call", callTxt, { seq: evtSeq, ts_utc: ts });
         } else if (evt.type === "tool_result") {
-          if (!evt.session_id || evt.session_id === activeSessionId) {
-            const st = evt.result && evt.result.ok ? "OK" : `ERR: ${(evt.result && evt.result.error) || "failed"}`;
-            appendChatNode("event", "tool_result", `${(evt.result && evt.result.tool) || "tool"} -> ${st}`);
-          }
-        } else if (evt.type === "deep_research_running" || evt.type === "model_selected" || evt.type === "browser_recover" || evt.type === "swarm_stage" || evt.type === "swarm_completed" || evt.type === "status") {
-          if (evt.session_id && evt.message) {
-            activityBySid[evt.session_id] = evt.message;
+          const st = evt.result && evt.result.ok ? "OK" : `ERR: ${(evt.result && evt.result.error) || "failed"}`;
+          recordLiveEvent(sid, "tool_result", `${(evt.result && evt.result.tool) || "tool"} -> ${st}`, { seq: evtSeq, ts_utc: ts });
+        } else if (evt.type === "swarm_stage" || evt.type === "swarm_completed") {
+          const msg = formatSwarmEvent(evt);
+          if (sid) {
+            if (evt.type === "swarm_completed") { busySessionIds.delete(sid); delete activityBySid[sid]; }
+            else activityBySid[sid] = msg;
             updateLiveActivity();
           }
-          if (!evt.session_id || evt.session_id === activeSessionId) {
-            appendChatNode("event", evt.type, evt.message || JSON.stringify(evt));
+          recordLiveEvent(sid, evt.type, msg, { seq: evtSeq, ts_utc: ts });
+        } else if (evt.type === "swarm_failed") {
+          const msg = formatSwarmEvent(evt);
+          if (sid) {
+            busySessionIds.delete(sid);
+            delete activityBySid[sid];
+            renderSessions();
+            updateLiveActivity();
           }
+          recordLiveEvent(sid, "swarm_failed", msg, { cls: "error", seq: evtSeq, ts_utc: ts });
+          showAlertBanner(msg, "err");
+        } else if (evt.type === "deep_research_running" || evt.type === "model_selected" || evt.type === "browser_recover" || evt.type === "status") {
+          const msg = evt.message || evt.type;
+          if (sid && evt.message) { activityBySid[sid] = evt.message; updateLiveActivity(); }
+          recordLiveEvent(sid, evt.type, msg, { seq: evtSeq, ts_utc: ts });
         } else if (evt.type === "turn_completed" || evt.type === "turn_error" || evt.type === "session_cancelled") {
-          if (evt.session_id) {
-            busySessionIds.delete(evt.session_id);
-            delete activityBySid[evt.session_id];
+          if (sid) {
+            busySessionIds.delete(sid);
+            delete activityBySid[sid];
             updateLiveActivity();
+            refreshSessionById(sid).catch(() => {});
+          } else {
+            loadSessions().catch(() => {});
           }
-          loadSessions();
-        } else if (evt.type === "session_created" || evt.type === "session_updated" || evt.type === "session_deleted") {
-          loadSessions();
+        } else if (evt.type === "session_updated") {
+          if (sid) refreshSessionById(sid).catch(() => {});
+          else loadSessions().catch(() => {});
+        } else if (evt.type === "session_created" || evt.type === "session_deleted") {
+          loadSessions().catch(() => {});
         }
       } catch (_) {}
     };
@@ -1026,24 +1880,26 @@
         web_tool: $("sel-web-tool").value,
       }),
     });
-    if (r.session) {
+    if (r && r.session) {
       activeSessionId = r.session.id;
       try { localStorage.setItem(LAST_SID_KEY, activeSessionId); } catch (_) {}
+      setMobileSidebarOpen(false);
     }
     await loadSessions();
   };
 
-  async function syncSettings() {
+  async function syncSettings(changedField) {
     saveLocalPrefs();
-    await api("/api/settings", {
-      method: "POST",
-      body: JSON.stringify({
-        role: $("sel-role").value,
-        model: $("sel-model").value,
-        reasoning: $("sel-reasoning").value,
-        session_id: activeSessionId || "",
-      }),
-    });
+    if (changedField !== "web_tool") {
+      await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          role: $("sel-role").value,
+          model: $("sel-model").value,
+          reasoning: $("sel-reasoning").value,
+        }),
+      });
+    }
     if (activeSessionId) {
       await api(`/api/sessions/${encodeURIComponent(activeSessionId)}`, {
         method: "PATCH",
@@ -1056,40 +1912,62 @@
       });
     }
   }
-  $("sel-role").onchange = syncSettings;
-  $("sel-model").onchange = syncSettings;
-  $("sel-reasoning").onchange = syncSettings;
-  $("sel-web-tool").onchange = syncSettings;
+  $("sel-role").onchange = () => syncSettings("role");
+  $("sel-model").onchange = () => syncSettings("model");
+  $("sel-reasoning").onchange = () => syncSettings("reasoning");
+  $("sel-web-tool").onchange = () => syncSettings("web_tool");
 
   async function sendChatMessage() {
     if (uploadingCount > 0 || !activeSessionId) return;
-    const msg = $("prompt-input").value.trim();
+    const targetSid = activeSessionId;
+    if (busySessionIds.has(targetSid) || sendInFlightSids.has(targetSid)) {
+      showAlertBanner("Active tab is still running a turn. Wait for completion or click Stop before sending.", "warn");
+      return;
+    }
+    const rawDraft = $("prompt-input").value;
+    const msg = rawDraft.trim();
     if (!msg && !attachments.length) return;
-    const sentAtts = attachments.map((a) => a.stored_name);
-    const sentNames = attachments.map((a) => a.filename);
+    const prevAttachments = attachments.slice();
+    const sentAtts = prevAttachments.map((a) => a.stored_name);
+    const sentNames = prevAttachments.map((a) => a.filename);
     const wt = $("sel-web-tool").value;
+    const displayMsg = msg || "Inspect the attached image/file.";
 
+    sendInFlightSids.add(targetSid);
+    busySessionIds.add(targetSid);
+    activityBySid[targetSid] = "Sending to Web Gemini...";
     $("prompt-input").value = "";
     attachments = [];
     renderAttachments();
-
-    const displayMsg = msg || "Inspect the attached image/file.";
-    appendChatNode("user", "user", displayMsg, sentNames);
-    busySessionIds.add(activeSessionId);
-    activityBySid[activeSessionId] = "Sending to Web Gemini...";
     renderSessions();
     updateLiveActivity();
+    appendChatNode("user", "user", displayMsg, sentNames, true);
 
-    const r = await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/chat`, {
-      method: "POST",
-      body: JSON.stringify({ message: displayMsg, attachments: sentAtts, web_tool: wt }),
-    });
-    if (!r.ok) {
-      busySessionIds.delete(activeSessionId);
-      delete activityBySid[activeSessionId];
-      renderSessions();
+    try {
+      const r = await api(`/api/sessions/${encodeURIComponent(targetSid)}/chat`, {
+        method: "POST",
+        body: JSON.stringify({ message: displayMsg, attachments: sentAtts, web_tool: wt }),
+      });
+      if (!r || !r.ok) {
+        const isAlreadyBusy = r && (r._status === 409 || /already.*busy|running/i.test(String(r.error || "")));
+        if (!isAlreadyBusy) {
+          busySessionIds.delete(targetSid);
+          delete activityBySid[targetSid];
+        }
+        if (activeSessionId === targetSid) {
+          if (!$("prompt-input").value.trim() && rawDraft) $("prompt-input").value = rawDraft;
+          if (!attachments.length && prevAttachments.length) {
+            attachments = prevAttachments;
+            renderAttachments();
+          }
+        }
+        renderSessions();
+        updateLiveActivity();
+        recordLiveEvent(targetSid, "chat_error", (r && r.error) || "Request failed", { cls: "error" });
+      }
+    } finally {
+      sendInFlightSids.delete(targetSid);
       updateLiveActivity();
-      appendChatNode("error", "error", r.error || "Request failed");
     }
   }
 
@@ -1097,7 +1975,11 @@
   $("prompt-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (uploadingCount === 0) sendChatMessage();
+      if (uploadingCount === 0 && activeSessionId && !busySessionIds.has(activeSessionId) && !sendInFlightSids.has(activeSessionId)) {
+        sendChatMessage();
+      } else if (activeSessionId && busySessionIds.has(activeSessionId)) {
+        showAlertBanner("Active tab is still running a turn. Wait for completion or click Stop.", "warn");
+      }
     }
   });
 
@@ -1106,11 +1988,8 @@
     const files = Array.from(ev.target.files || []);
     ev.target.value = "";
     for (const f of files) {
-      try {
-        await uploadFileBlob(f, f.name);
-      } catch (err) {
-        appendChatNode("error", "upload_error", err.message || "Attachment upload failed");
-      }
+      try { await uploadFileBlob(f, f.name); }
+      catch (err) { recordLiveEvent(activeSessionId, "upload_error", err.message || "Attachment upload failed", { cls: "error" }); }
     }
   });
 
@@ -1134,35 +2013,24 @@
     if (!imgs.length) return;
     ev.preventDefault();
     for (const f of imgs) {
-      try {
-        await uploadFileBlob(f, makeClipFilename(f.type));
-      } catch (err) {
-        appendChatNode("error", "paste_error", err.message || "Clipboard screenshot upload failed");
-      }
+      try { await uploadFileBlob(f, makeClipFilename(f.type)); }
+      catch (err) { recordLiveEvent(activeSessionId, "paste_error", err.message || "Clipboard screenshot upload failed", { cls: "error" }); }
     }
     $("prompt-input").focus();
   });
 
   const mainPane = $("main-pane");
   const composerEl = $("composer");
-  mainPane.addEventListener("dragover", (ev) => {
-    ev.preventDefault();
-    composerEl.classList.add("drag-over");
-  });
-  mainPane.addEventListener("dragleave", (ev) => {
-    if (!mainPane.contains(ev.relatedTarget)) composerEl.classList.remove("drag-over");
-  });
+  mainPane.addEventListener("dragover", (ev) => { ev.preventDefault(); composerEl.classList.add("drag-over"); });
+  mainPane.addEventListener("dragleave", (ev) => { if (!mainPane.contains(ev.relatedTarget)) composerEl.classList.remove("drag-over"); });
   mainPane.addEventListener("drop", async (ev) => {
     composerEl.classList.remove("drag-over");
     const files = Array.from((ev.dataTransfer && ev.dataTransfer.files) || []);
     if (!files.length) return;
     ev.preventDefault();
     for (const f of files) {
-      try {
-        await uploadFileBlob(f, f.name || makeClipFilename(f.type));
-      } catch (err) {
-        appendChatNode("error", "drop_error", err.message || "Dropped file upload failed");
-      }
+      try { await uploadFileBlob(f, f.name || makeClipFilename(f.type)); }
+      catch (err) { recordLiveEvent(activeSessionId, "drop_error", err.message || "Dropped file upload failed", { cls: "error" }); }
     }
   });
 
@@ -1172,15 +2040,14 @@
   };
 
   async function triggerGoogleLogin() {
-    activityBySid[activeSessionId || ""] = "Opening isolated Neon Studio browser for Google Gemini sign-in...";
+    const sid = activeSessionId || "";
+    activityBySid[sid] = "Opening isolated Neon Studio browser for Google Gemini sign-in...";
     updateLiveActivity();
     const r = await api("/api/browser/login", { method: "POST", body: "{}" });
-    delete activityBySid[activeSessionId || ""];
+    delete activityBySid[sid];
     updateLiveActivity();
-    if (r.ok && r.signin_required === false) {
-      $("onboarding-banner").classList.remove("show");
-    }
-    appendChatNode("event", "browser_login", r.message || (r.ok ? "Opened isolated Gemini browser." : (r.error || "Failed to open browser")));
+    if (r && r.ok && r.signin_required === false) $("onboarding-banner").classList.remove("show");
+    recordLiveEvent(activeSessionId, "browser_login", (r && r.message) || (r && r.ok ? "Opened isolated Gemini browser." : ((r && r.error) || "Failed to open browser")), { cls: r && r.ok ? "event" : "error" });
   }
 
   $("btn-login-browser").onclick = triggerGoogleLogin;
@@ -1192,61 +2059,73 @@
 
   $("btn-show-browser").onclick = async () => {
     const r = await api("/api/browser/show", { method: "POST", body: "{}" });
-    appendChatNode("event", "browser_show", r.message || "Isolated browser window shown.");
+    recordLiveEvent(activeSessionId, "browser_show", (r && r.message) || (r && r.ok ? "Isolated browser window shown." : ((r && r.error) || "Unable to show browser.")), { cls: r && r.ok ? "event" : "error" });
   };
   $("btn-hide-browser").onclick = async () => {
-    await api("/api/browser/hide", { method: "POST", body: "{}" });
-    appendChatNode("event", "browser_hide", "Isolated browser hidden in ghost mode.");
+    const r = await api("/api/browser/hide", { method: "POST", body: "{}" });
+    recordLiveEvent(activeSessionId, "browser_hide", (r && r.message) || (r && r.ok ? "Isolated browser hidden." : ((r && r.error) || "Unable to hide browser.")), { cls: r && r.ok ? "event" : "error" });
   };
 
   $("btn-revoke-go").onclick = async () => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || !getActiveGoScope(activeSessionId)) return;
     const r = await api("/api/go-scope/revoke", { method: "POST", body: JSON.stringify({ session_id: activeSessionId }) });
-    appendChatNode("event", "go_scope_revoked", JSON.stringify(r));
+    if (r && r.ok) {
+      delete activeGoScopesBySid[activeSessionId];
+      renderGoScopeControls();
+      recordLiveEvent(activeSessionId, "go_scope_revoked", r.revoked ? "Active GO scope revoked." : "No active GO scope was armed.");
+    }
   };
 
   $("btn-go-approve").onclick = () => decideGo(true);
   $("btn-go-deny").onclick = () => decideGo(false);
 
-  $("btn-open-swarm").onclick = () => $("swarm-modal").classList.add("open");
+  $("btn-open-swarm").onclick = () => { setMobileSidebarOpen(false); $("swarm-modal").classList.add("open"); $("swarm-goal").focus(); };
   $("btn-close-swarm").onclick = () => $("swarm-modal").classList.remove("open");
+  $("swarm-modal").addEventListener("click", (ev) => { if (ev.target === $("swarm-modal")) $("swarm-modal").classList.remove("open"); });
   $("btn-launch-swarm").onclick = async () => {
     const goal = $("swarm-goal").value.trim();
     if (!goal) return;
     $("swarm-modal").classList.remove("open");
     const r = await api("/api/swarm", {
       method: "POST",
-      body: JSON.stringify({
-        goal,
-        stage0_tool: $("swarm-stage0").value,
-        max_rounds: Number($("swarm-rounds").value),
-      }),
+      body: JSON.stringify({ goal, stage0_tool: $("swarm-stage0").value, max_rounds: Number($("swarm-rounds").value) }),
     });
-    appendChatNode("event", "swarm_started", JSON.stringify(r));
+    const txt = r && r.ok
+      ? `3-stage swarm started (${r.swarm_id || "active"}): ${goal.slice(0, 120)}`
+      : `Failed to start swarm: ${(r && r.error) || "unknown error"}`;
+    recordLiveEvent(activeSessionId, "swarm_started", txt, { cls: r && r.ok ? "event" : "error" });
   };
 
-  $("btn-open-ledger").onclick = async () => {
-    $("ledger-drawer").classList.add("open");
-    await loadLedger();
-  };
+  $("btn-open-ledger").onclick = async () => { setMobileSidebarOpen(false); $("ledger-drawer").classList.add("open"); await loadLedger(); };
   $("btn-close-ledger").onclick = () => $("ledger-drawer").classList.remove("open");
   $("btn-verify-ledger").onclick = loadLedger;
 
   $("btn-refresh-usage").onclick = async () => {
     const r = await api("/api/usage/refresh", { method: "POST", body: "{}" });
-    renderUsage(r.usage);
+    if (r && r.ok) renderUsage(r.usage);
   };
 
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if ($("swarm-modal").classList.contains("open")) { $("swarm-modal").classList.remove("open"); return; }
+    if ($("ledger-drawer").classList.contains("open")) { $("ledger-drawer").classList.remove("open"); return; }
+    if ($("go-modal").classList.contains("open") && !goInFlight) { $("go-modal").classList.remove("open"); renderGoScopeControls(); return; }
+    if ($("sidebar").classList.contains("open")) setMobileSidebarOpen(false);
+  });
+
   (async () => {
+    await hydrateSettings();
     await loadSessions();
     await refreshHealth();
-    const u = await api("/api/usage");
-    renderUsage(u.usage);
-    const pending = await api("/api/go/pending");
-    pendingGoQueue = pending.pending || [];
-    showNextGoModal();
+    const u = await api("/api/usage", { suppressBanner: true });
+    if (u && u.ok) renderUsage(u.usage);
+    const pending = await api("/api/go/pending", { suppressBanner: true });
+    if (pending && pending.ok) {
+      pendingGoQueue = pending.pending || [];
+      showNextGoModal();
+    }
     connectSSE();
-    setInterval(refreshHealth, 15000);
+    setInterval(() => { refreshHealth(); renderGoScopeControls(); }, 15000);
   })();
 })();
 </script>

@@ -1,6 +1,7 @@
 """tools_engine.py — Atomic CAS file ops, automatic .bak backups & 1-click rollback, cross-platform shell, and GO approval broker."""
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 import difflib
 import hashlib
 import json
@@ -11,16 +12,17 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
-from neon_studio.ledger import P0AuditLedger
+from neon_studio.ledger import P0AuditLedger, acquire_os_file_lock, scrub_nested_secrets
 from neon_studio.policy import (
     CommandPolicyError,
+    P0HaltError,
     PathJailError,
     PolicyError,
-    SecretLeakError,
     assert_no_secrets,
     check_killswitch,
     classify_shell_command,
@@ -35,7 +37,7 @@ from neon_studio.protocol import payload_sha256
 
 VALID_GO_SCOPES = ("once", "turn_files", "session_files", "session_all")
 RO_TOOLS = frozenset({"read_file", "list_dir", "search_text", "file_sha256"})
-FILE_MUTATING_TOOLS = frozenset({"create_file", "patch_file", "write_file", "delete_file"})
+FILE_MUTATING_TOOLS = frozenset({"create_file", "patch_file", "write_file", "delete_file", "rename_file"})
 
 
 class CasConflictError(PolicyError):
@@ -62,17 +64,56 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-class GoApprovalBroker:
-    """Interactive GO approval broker with scoped grants, instant 1-click revoke, and per-session cancel."""
+def _normalize_scope_path(raw: str) -> str:
+    norm = (raw or "").strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.strip("/")
 
-    def __init__(self, on_event: Callable[[dict[str, Any]], None] | None = None) -> None:
+
+def _format_go_preview(header: str, body: str, *, max_chars: int = 4000, max_lines: int = 120) -> str:
+    safe_body = redact_secrets(body or "")
+    total_bytes = len(safe_body.encode("utf-8"))
+    lines = safe_body.splitlines()
+    total_lines = len(lines)
+    truncated = False
+
+    shown_text = safe_body
+    if total_lines > max_lines:
+        shown_text = "\n".join(lines[:max_lines])
+        truncated = True
+    if len(shown_text) > max_chars:
+        shown_text = shown_text[:max_chars]
+        truncated = True
+
+    if truncated:
+        shown_lines = len(shown_text.splitlines())
+        banner = (
+            f"\n\n[WARNING: PREVIEW TRUNCATED — showing {shown_lines}/{total_lines} lines, "
+            f"{len(shown_text)}/{len(safe_body)} chars ({total_bytes} bytes total). "
+            "Review full content before approving.]"
+        )
+        return f"{header}\n\n{shown_text}{banner}"
+    return f"{header}\n\n{shown_text}" if shown_text else header
+
+
+class GoApprovalBroker:
+    """Interactive GO approval broker with TTL/prefix-scoped grants, 1-click revoke, and per-session cancel."""
+
+    def __init__(
+        self,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        session_files_ttl_s: float = 900.0,
+    ) -> None:
         self._lock = threading.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._events: dict[str, threading.Event] = {}
         self._decisions: dict[str, dict[str, Any]] = {}
-        # session_id -> {"session_all": bool, "session_files": bool, "turn_files": set[str]}
+        # session_id -> {"session_all": bool, "session_files_grants": list[dict], "turn_files": set[str]}
         self._scopes: dict[str, dict[str, Any]] = {}
         self._on_event = on_event
+        self.session_files_ttl_s = max(0.01, float(session_files_ttl_s))
 
     def _emit(self, evt: dict[str, Any]) -> None:
         if self._on_event is not None:
@@ -81,15 +122,42 @@ class GoApprovalBroker:
             except Exception:
                 pass
 
-    def _scope_covers(self, session_id: str, turn_id: str, category: str) -> str | None:
+    def _prune_expired_grants_locked(self, entry: dict[str, Any], now: float) -> list[dict[str, Any]]:
+        grants = entry.get("session_files_grants") or []
+        active = [g for g in grants if float(g.get("expires_at", 0.0)) > now]
+        entry["session_files_grants"] = active
+        return active
+
+    @staticmethod
+    def _prefix_matches(target: str, prefix: str) -> bool:
+        if not prefix:
+            return True
+        norm_t = _normalize_scope_path(target)
+        norm_p = _normalize_scope_path(prefix)
+        if not norm_p:
+            return True
+        return norm_t == norm_p or norm_t.startswith(norm_p + "/")
+
+    def _scope_covers(
+        self,
+        session_id: str,
+        turn_id: str,
+        category: str,
+        targets: list[str] | None = None,
+    ) -> str | None:
         entry = self._scopes.get(session_id)
         if not entry:
             return None
+        now = time.monotonic()
+        active_grants = self._prune_expired_grants_locked(entry, now)
         if entry.get("session_all"):
             return "session_all"
         if category == "file":
-            if entry.get("session_files"):
-                return "session_files"
+            check_targets = [t for t in (targets or []) if t]
+            for grant in active_grants:
+                pref = str(grant.get("path_prefix") or "")
+                if not pref or (check_targets and all(self._prefix_matches(t, pref) for t in check_targets)):
+                    return "session_files"
             if turn_id and turn_id in entry.get("turn_files", set()):
                 return "turn_files"
         return None
@@ -97,9 +165,14 @@ class GoApprovalBroker:
     def get_active_scopes(self, session_id: str) -> dict[str, Any]:
         with self._lock:
             entry = self._scopes.get(session_id) or {}
+            now = time.monotonic()
+            active_grants = self._prune_expired_grants_locked(entry, now) if entry else []
+            max_exp = max((float(g["expires_at"]) for g in active_grants), default=0.0)
             return {
                 "session_all": bool(entry.get("session_all", False)),
-                "session_files": bool(entry.get("session_files", False)),
+                "session_files": bool(active_grants),
+                "session_files_ttl_remaining_s": max(0.0, round(max_exp - now, 2)) if active_grants else 0.0,
+                "session_files_prefixes": sorted({str(g.get("path_prefix") or "") for g in active_grants if g.get("path_prefix")}),
                 "turn_files": sorted(entry.get("turn_files", set())),
             }
 
@@ -136,7 +209,16 @@ class GoApprovalBroker:
             return [x for x in items if x.get("session_id") == session_id]
         return items
 
-    def decide(self, go_id: str, *, approved: bool, scope: str = "once", reason: str = "") -> dict[str, Any]:
+    def decide(
+        self,
+        go_id: str,
+        *,
+        approved: bool,
+        scope: str = "once",
+        reason: str = "",
+        ttl_seconds: float | None = None,
+        path_prefix: str | None = None,
+    ) -> dict[str, Any]:
         if scope not in VALID_GO_SCOPES:
             raise ValueError(f"Invalid GO scope: {scope!r}. Must be one of {VALID_GO_SCOPES}.")
         with self._lock:
@@ -146,12 +228,16 @@ class GoApprovalBroker:
             if approved and scope != "once":
                 sid = req["session_id"]
                 slot = self._scopes.setdefault(
-                    sid, {"session_all": False, "session_files": False, "turn_files": set()}
+                    sid, {"session_all": False, "session_files_grants": [], "turn_files": set()}
                 )
                 if scope == "session_all":
                     slot["session_all"] = True
                 elif scope == "session_files":
-                    slot["session_files"] = True
+                    ttl = self.session_files_ttl_s if ttl_seconds is None else max(0.01, float(ttl_seconds))
+                    norm_prefix = _normalize_scope_path(path_prefix or "")
+                    slot["session_files_grants"].append(
+                        {"expires_at": time.monotonic() + ttl, "path_prefix": norm_prefix}
+                    )
                 elif scope == "turn_files" and req.get("turn_id"):
                     slot["turn_files"].add(req["turn_id"])
 
@@ -183,13 +269,27 @@ class GoApprovalBroker:
         category: str,
         preview: str = "",
         timeout_s: float = 120.0,
+        extra_targets: list[str] | None = None,
     ) -> dict[str, Any]:
         """Block until the user approves/denies or timeout expires (fail-closed)."""
+        all_targets = [target] + list(extra_targets or [])
         with self._lock:
-            matched_scope = self._scope_covers(session_id, turn_id, category)
+            matched_scope = self._scope_covers(session_id, turn_id, category, targets=all_targets)
             if matched_scope:
                 go_id = f"go-auto-{uuid.uuid4().hex[:10]}"
                 return {"approved": True, "go_id": go_id, "scope": matched_scope, "auto": True}
+
+            safe_preview = redact_secrets(preview or "")
+            total_bytes = len(safe_preview.encode("utf-8"))
+            total_lines = len(safe_preview.splitlines())
+            preview_truncated = "[WARNING: PREVIEW TRUNCATED" in safe_preview
+            if len(safe_preview) > 6000:
+                preview_truncated = True
+                safe_preview = (
+                    safe_preview[:5750]
+                    + f"\n\n[WARNING: PREVIEW TRUNCATED — showing 5750/{len(safe_preview)} chars, "
+                    f"{total_lines} lines, {total_bytes} bytes total.]"
+                )
 
             go_id = f"go-{uuid.uuid4().hex[:12]}"
             req = {
@@ -199,7 +299,10 @@ class GoApprovalBroker:
                 "tool": tool,
                 "target": target,
                 "category": category,
-                "preview": redact_secrets(preview)[:6000],
+                "preview": safe_preview,
+                "preview_truncated": preview_truncated,
+                "preview_total_bytes": total_bytes,
+                "preview_total_lines": total_lines,
                 "ts_utc": utc_now(),
             }
             ev = threading.Event()
@@ -240,6 +343,92 @@ def _atomic_write_bytes(target: Path, data: bytes) -> None:
         raise
 
 
+def _atomic_create_exclusive(target: Path, data: bytes) -> None:
+    """Create a brand-new file atomically using O_CREAT|O_EXCL so concurrent creators cannot be overwritten."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    try:
+        fd = os.open(str(target), flags, 0o600)
+    except FileExistsError as exc:
+        raise CasConflictError(f"File created concurrently before write: {target.name!r}") from exc
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        try:
+            target.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
+_MAX_SEARCH_PATTERN_LEN = 256
+_MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024
+_BACKREF_RE = re.compile(r"(?<!\\)\\[1-9]")
+_LARGE_REPEAT_RE = re.compile(r"\{(\d+)(?:,(\d*))?\}")
+_OVERLAPPING_WILDCARD_RE = re.compile(r"(?:\.\*|\.\+)")
+
+
+def _compile_safe_search_regex(pattern: str) -> re.Pattern[str]:
+    """Compile a search regex with fail-closed ReDoS guards."""
+    if not isinstance(pattern, str) or not pattern:
+        raise ValueError("Search pattern must be a non-empty string.")
+    if len(pattern) > _MAX_SEARCH_PATTERN_LEN:
+        raise ValueError(f"Search pattern too long ({len(pattern)} > {_MAX_SEARCH_PATTERN_LEN} chars).")
+    if _BACKREF_RE.search(pattern):
+        raise ValueError("Backreferences are disallowed in search_text regexes (ReDoS guard).")
+    if len(_OVERLAPPING_WILDCARD_RE.findall(pattern)) >= 3:
+        raise ValueError("Excessive overlapping wildcards in search_text regex (ReDoS guard).")
+    for m in _LARGE_REPEAT_RE.finditer(pattern):
+        lo = int(m.group(1))
+        hi = int(m.group(2)) if m.group(2) else lo
+        if lo > 50 or hi > 50:
+            raise ValueError("Repetition bound exceeds safe limit (50) in search_text regex (ReDoS guard).")
+
+    # Detect nested quantifiers or quantified alternations such as (a+)+, ([a-z]+)*, (a|aa)+
+    stack: list[bool] = []
+    max_depth = 0
+    in_char_class = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_char_class:
+            if ch == "]":
+                in_char_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_char_class = True
+        elif ch == "(":
+            stack.append(False)
+            if len(stack) > max_depth:
+                max_depth = len(stack)
+                if max_depth > 4:
+                    raise ValueError("Regex group nesting depth exceeds limit (4) (ReDoS guard).")
+        elif ch == ")":
+            if stack:
+                had_risky_inner = stack.pop()
+                nxt = pattern[i + 1] if i + 1 < n else ""
+                if had_risky_inner and nxt in ("+", "*", "{"):
+                    raise ValueError("Nested quantifier or quantified alternation blocked (ReDoS guard).")
+                if stack and (had_risky_inner or nxt in ("+", "*", "{")):
+                    stack[-1] = True
+        elif ch in ("+", "*", "{", "|"):
+            if stack:
+                stack[-1] = True
+        i += 1
+
+    return re.compile(pattern, re.IGNORECASE)
+
+
 def _detect_shell_argv(command: str) -> list[str]:
     if sys.platform == "win32":
         exe = shutil.which("pwsh") or shutil.which("powershell")
@@ -272,14 +461,86 @@ class ToolsEngine:
         self.role = role.lower()
         self.auto_go_ro = auto_go_ro
         self.go_timeout_s = go_timeout_s
+        self._path_locks_guard = threading.Lock()
+        self._path_locks: dict[str, threading.Lock] = {}
         self._idempotency_lock = threading.Lock()
+        self.idempotency_path = self.state_dir / "idempotency.jsonl"
+        self._idempotency_lock_file = self.state_dir / ".idempotency.jsonl.lock"
         self._idempotency: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._load_idempotency_store()
+
+    def _load_idempotency_store(self) -> None:
+        if not self.idempotency_path.exists():
+            return
+        try:
+            with self.idempotency_path.open("r", encoding="utf-8") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                        cid = str(rec.get("id") or "")
+                        psha = str(rec.get("payload_sha256") or "")
+                        resp = rec.get("response")
+                        if cid and psha and isinstance(resp, dict):
+                            self._idempotency[cid] = (psha, resp)
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
+    def _persist_idempotency(self, call_id: str, payload_hash: str, response: dict[str, Any]) -> None:
+        safe_resp = scrub_nested_secrets(response)
+        entry = {
+            "id": call_id,
+            "payload_sha256": payload_hash,
+            "response": safe_resp,
+            "ts_utc": utc_now(),
+        }
+        with self._idempotency_lock:
+            self._idempotency[call_id] = (payload_hash, response)
+            self.idempotency_path.parent.mkdir(parents=True, exist_ok=True)
+            with acquire_os_file_lock(self._idempotency_lock_file):
+                with self.idempotency_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+
+    def _get_path_lock(self, resolved: Path) -> threading.Lock:
+        key = os.path.normcase(str(resolved))
+        with self._path_locks_guard:
+            lock = self._path_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._path_locks[key] = lock
+            return lock
+
+    @contextmanager
+    def _acquire_path_locks(self, *paths: Path) -> Iterator[None]:
+        keys_and_paths = sorted({os.path.normcase(str(p)): p for p in paths}.items(), key=lambda kv: kv[0])
+        with ExitStack() as stack:
+            for _, p in keys_and_paths:
+                stack.enter_context(self._get_path_lock(p))
+            yield
 
     def _require_executor(self, tool: str) -> None:
         if self.role in ("auditor", "ro", "readonly"):
             raise RolePermissionError(f"Tool {tool!r} is disabled in Read-Only Auditor mode.")
 
-    def _save_backup(self, target: Path, *, action: str, existed: bool) -> dict[str, Any]:
+    def _check_mutation_gates(self, tool: str) -> None:
+        self._require_executor(tool)
+        check_killswitch(self.state_dir)
+        self.ledger.check_not_halted()
+
+    def _save_backup(
+        self,
+        target: Path,
+        *,
+        action: str,
+        existed: bool,
+        renamed_to: Path | None = None,
+    ) -> dict[str, Any]:
         self.backup_dir.mkdir(parents=True, exist_ok=True)
         backup_id = f"bak-{uuid.uuid4().hex[:12]}"
         bak_path = self.backup_dir / f"{backup_id}.bak"
@@ -289,7 +550,7 @@ class ToolsEngine:
             raw = target.read_bytes()
             before_sha = sha256_bytes(raw)
             bak_path.write_bytes(raw)
-        meta = {
+        meta: dict[str, Any] = {
             "backup_id": backup_id,
             "original_path": str(target),
             "workspace_root": str(self.workspace_root),
@@ -299,35 +560,61 @@ class ToolsEngine:
             "bak_path": str(bak_path) if existed else "",
             "ts_utc": utc_now(),
         }
+        if renamed_to is not None:
+            meta["renamed_to"] = str(renamed_to)
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return meta
 
     def rollback_backup(self, backup_id: str, *, session_id: str = "") -> dict[str, Any]:
         """1-click rollback restoring the exact preimage saved in ~/.neon-studio/backups/."""
-        check_killswitch(self.state_dir)
-        self._require_executor("rollback_backup")
+        self._check_mutation_gates("rollback_backup")
         if not re.fullmatch(r"bak-[a-f0-9]{12}", backup_id):
             raise ValueError(f"Invalid backup_id: {backup_id!r}")
-        meta_path = self.backup_dir / f"{backup_id}.meta.json"
-        if not meta_path.exists():
+        bak_root = self.backup_dir.resolve()
+        meta_path = (self.backup_dir / f"{backup_id}.meta.json").resolve()
+        try:
+            meta_path.relative_to(bak_root)
+        except ValueError as exc:
+            raise PathJailError(f"Backup metadata escapes backup_dir: {backup_id!r}") from exc
+        if meta_path.is_symlink() or not meta_path.exists():
             raise FileNotFoundError(f"Backup metadata not found for {backup_id!r}")
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         target = resolve_workspace_path(meta["original_path"], self.workspace_root, allow_missing=True)
-        before_rb_sha = sha256_file(target) if target.exists() else ""
+        renamed_target = (
+            resolve_workspace_path(meta["renamed_to"], self.workspace_root, allow_missing=True)
+            if meta.get("renamed_to")
+            else None
+        )
 
-        if meta.get("existed"):
-            bak_path = Path(meta["bak_path"])
-            if not bak_path.exists():
-                raise FileNotFoundError(f"Backup payload missing for {backup_id!r}")
-            raw = bak_path.read_bytes()
-            _atomic_write_bytes(target, raw)
-            after_rb_sha = sha256_bytes(raw)
-            action_taken = "restored"
-        else:
-            if target.exists():
-                target.unlink()
-            after_rb_sha = ""
-            action_taken = "removed_created_file"
+        lock_paths = (target, renamed_target) if renamed_target is not None else (target,)
+        with self._acquire_path_locks(*lock_paths):
+            before_rb_sha = sha256_file(target) if target.exists() else ""
+            if meta.get("existed"):
+                raw_bak = str(meta.get("bak_path") or "")
+                if not raw_bak:
+                    raise FileNotFoundError(f"Backup payload path missing in metadata for {backup_id!r}")
+                bak_path = Path(raw_bak).resolve()
+                try:
+                    bak_path.relative_to(bak_root)
+                except ValueError as exc:
+                    raise PathJailError(
+                        f"Backup payload path escapes backup directory: {raw_bak!r}"
+                    ) from exc
+                if bak_path.is_symlink() or (hasattr(bak_path, "is_junction") and bak_path.is_junction()):
+                    raise PathJailError(f"Symlinked/junctioned backup payload forbidden: {raw_bak!r}")
+                if not bak_path.exists():
+                    raise FileNotFoundError(f"Backup payload missing for {backup_id!r}")
+                raw = bak_path.read_bytes()
+                _atomic_write_bytes(target, raw)
+                if renamed_target is not None and renamed_target.exists() and renamed_target != target:
+                    renamed_target.unlink()
+                after_rb_sha = sha256_bytes(raw)
+                action_taken = "restored_rename" if renamed_target is not None else "restored"
+            else:
+                if target.exists():
+                    target.unlink()
+                after_rb_sha = ""
+                action_taken = "removed_created_file"
 
         self.ledger.append_event(
             event_type="rollback",
@@ -350,13 +637,14 @@ class ToolsEngine:
     # ----------------------------------------------------------------------- Read-Only Tools
 
     def read_file(self, path: str, *, start_line: int = 1, end_line: int = 200) -> dict[str, Any]:
+        check_killswitch(self.state_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if resolved.is_dir():
             raise PathJailError(f"Cannot read directory as file: {path!r}")
         raw_bytes = resolved.read_bytes()
         digest = sha256_bytes(raw_bytes)
         text = raw_bytes.decode("utf-8", errors="replace")
-        # Scan BEFORE slicing/truncation (fail-closed)
+        # Scan FULL file BEFORE slicing/truncation (fail-closed)
         assert_no_secrets(text, context=f"read_file:{path}")
         lines = text.splitlines()
         s = max(1, int(start_line))
@@ -372,6 +660,7 @@ class ToolsEngine:
         }
 
     def list_dir(self, path: str = ".", *, max_entries: int = 100) -> dict[str, Any]:
+        check_killswitch(self.state_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if not resolved.is_dir():
             raise PathJailError(f"Not a directory: {path!r}")
@@ -398,8 +687,9 @@ class ToolsEngine:
         }
 
     def search_text(self, pattern: str, *, path: str = ".", max_hits: int = 50) -> dict[str, Any]:
+        check_killswitch(self.state_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
-        regex = re.compile(pattern, re.IGNORECASE)
+        regex = _compile_safe_search_regex(pattern)
         hits: list[dict[str, Any]] = []
         files = [resolved] if resolved.is_file() else list(resolved.rglob("*"))
         for f in files:
@@ -409,16 +699,20 @@ class ToolsEngine:
                 continue
             try:
                 resolve_workspace_path(f, self.workspace_root, allow_missing=False)
+                if f.stat().st_size > _MAX_SEARCH_FILE_BYTES:
+                    continue
                 raw = f.read_text(encoding="utf-8", errors="ignore")
             except Exception:
                 continue
             for idx, line in enumerate(raw.splitlines(), start=1):
-                if regex.search(line):
+                if regex.search(line[:4096]):
+                    # Redact BEFORE truncating so secrets straddling char 240 are never leaked
+                    safe_line = redact_secrets(line)[:240]
                     hits.append(
                         {
                             "path": str(f.relative_to(self.workspace_root)),
                             "line": idx,
-                            "text": redact_secrets(line[:240]),
+                            "text": safe_line,
                         }
                     )
                     if len(hits) >= max(1, int(max_hits)):
@@ -426,6 +720,7 @@ class ToolsEngine:
         return {"pattern": pattern, "hits": hits, "truncated": False}
 
     def file_sha256(self, path: str) -> dict[str, Any]:
+        check_killswitch(self.state_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if not resolved.is_file():
             raise PathJailError(f"Not a regular file: {path!r}")
@@ -445,32 +740,45 @@ class ToolsEngine:
         session_id: str = "",
         turn_id: str = "",
     ) -> dict[str, Any]:
-        self._require_executor("create_file")
-        check_killswitch(self.state_dir)
+        self._check_mutation_gates("create_file")
         assert_no_secrets(content, context=f"create_file:{path}")
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=True)
         if resolved.exists():
             raise CasConflictError(f"File already exists: {path!r}. Use patch_file or write_file with expected_sha256.")
 
-        preview = f"CREATE {resolved.relative_to(self.workspace_root)} ({len(content.encode('utf-8'))} bytes)\n\n{content[:1500]}"
+        rel = str(resolved.relative_to(self.workspace_root))
+        data = content.encode("utf-8")
+        preview = _format_go_preview(
+            f"CREATE {rel} ({len(data)} bytes, {len(content.splitlines())} lines)",
+            content,
+            max_chars=1500,
+            max_lines=80,
+        )
         go = self.go_broker.request_approval(
             session_id=session_id,
             turn_id=turn_id,
             tool="create_file",
-            target=str(resolved.relative_to(self.workspace_root)),
+            target=rel,
             category="file",
             preview=preview,
             timeout_s=self.go_timeout_s,
         )
-        bak = self._save_backup(resolved, action="create_file", existed=False)
-        data = content.encode("utf-8")
-        _atomic_write_bytes(resolved, data)
-        after_sha = sha256_bytes(data)
+
+        with self._acquire_path_locks(resolved):
+            self._check_mutation_gates("create_file")
+            resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=True)
+            if resolved_after != resolved:
+                raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
+            if resolved_after.exists():
+                raise CasConflictError(f"File {path!r} was created concurrently while awaiting GO approval.")
+            bak = self._save_backup(resolved_after, action="create_file", existed=False)
+            _atomic_create_exclusive(resolved_after, data)
+            after_sha = sha256_bytes(data)
 
         self.ledger.append_event(
             event_type="mutation",
             action="create_file",
-            target=str(resolved.relative_to(self.workspace_root)),
+            target=rel,
             session_id=session_id,
             before_sha256="",
             after_sha256=after_sha,
@@ -479,7 +787,7 @@ class ToolsEngine:
             status="ok",
         )
         return {
-            "path": str(resolved.relative_to(self.workspace_root)),
+            "path": rel,
             "sha256": after_sha,
             "backup_id": bak["backup_id"],
             "go_id": go["go_id"],
@@ -495,8 +803,7 @@ class ToolsEngine:
         session_id: str = "",
         turn_id: str = "",
     ) -> dict[str, Any]:
-        self._require_executor("patch_file")
-        check_killswitch(self.state_dir)
+        self._check_mutation_gates("patch_file")
         assert_no_secrets(new_text, context=f"patch_file:{path}")
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         raw_bytes = resolved.read_bytes()
@@ -509,37 +816,42 @@ class ToolsEngine:
         if old_text not in current_text:
             raise ValueError(f"Target snippet not found in {path!r}.")
         updated_text = current_text.replace(old_text, new_text, 1)
+        rel = str(resolved.relative_to(self.workspace_root))
         diff = "".join(
             difflib.unified_diff(
                 current_text.splitlines(keepends=True),
                 updated_text.splitlines(keepends=True),
-                fromfile=f"a/{resolved.relative_to(self.workspace_root)}",
-                tofile=f"b/{resolved.relative_to(self.workspace_root)}",
+                fromfile=f"a/{rel}",
+                tofile=f"b/{rel}",
             )
         )
+        preview = _format_go_preview(f"PATCH {rel}", diff)
 
         go = self.go_broker.request_approval(
             session_id=session_id,
             turn_id=turn_id,
             tool="patch_file",
-            target=str(resolved.relative_to(self.workspace_root)),
+            target=rel,
             category="file",
-            preview=diff,
+            preview=preview,
             timeout_s=self.go_timeout_s,
         )
-        # Re-verify CAS after waiting for user GO
-        if sha256_file(resolved) != actual_sha:
-            raise CasConflictError(f"File {path!r} changed on disk while awaiting GO approval.")
-
-        bak = self._save_backup(resolved, action="patch_file", existed=True)
-        new_bytes = updated_text.encode("utf-8")
-        _atomic_write_bytes(resolved, new_bytes)
-        after_sha = sha256_bytes(new_bytes)
+        with self._acquire_path_locks(resolved):
+            self._check_mutation_gates("patch_file")
+            resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
+            if resolved_after != resolved:
+                raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
+            if sha256_file(resolved_after) != actual_sha:
+                raise CasConflictError(f"File {path!r} changed on disk while awaiting GO approval.")
+            bak = self._save_backup(resolved_after, action="patch_file", existed=True)
+            new_bytes = updated_text.encode("utf-8")
+            _atomic_write_bytes(resolved_after, new_bytes)
+            after_sha = sha256_bytes(new_bytes)
 
         self.ledger.append_event(
             event_type="mutation",
             action="patch_file",
-            target=str(resolved.relative_to(self.workspace_root)),
+            target=rel,
             session_id=session_id,
             before_sha256=actual_sha,
             after_sha256=after_sha,
@@ -548,7 +860,7 @@ class ToolsEngine:
             status="ok",
         )
         return {
-            "path": str(resolved.relative_to(self.workspace_root)),
+            "path": rel,
             "before_sha256": actual_sha,
             "sha256": after_sha,
             "backup_id": bak["backup_id"],
@@ -565,8 +877,7 @@ class ToolsEngine:
         session_id: str = "",
         turn_id: str = "",
     ) -> dict[str, Any]:
-        self._require_executor("write_file")
-        check_killswitch(self.state_dir)
+        self._check_mutation_gates("write_file")
         assert_no_secrets(content, context=f"write_file:{path}")
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=True)
         existed = resolved.exists()
@@ -581,35 +892,50 @@ class ToolsEngine:
                 )
             current_text = raw_bytes.decode("utf-8", errors="replace")
 
+        rel = str(resolved.relative_to(self.workspace_root))
         diff = "".join(
             difflib.unified_diff(
                 current_text.splitlines(keepends=True),
                 content.splitlines(keepends=True),
-                fromfile=f"a/{resolved.relative_to(self.workspace_root)}",
-                tofile=f"b/{resolved.relative_to(self.workspace_root)}",
+                fromfile=f"a/{rel}",
+                tofile=f"b/{rel}",
             )
+        )
+        preview = _format_go_preview(
+            f"WRITE {rel} ({len(content.encode('utf-8'))} bytes, {len(content.splitlines())} lines)",
+            diff or content,
         )
         go = self.go_broker.request_approval(
             session_id=session_id,
             turn_id=turn_id,
             tool="write_file",
-            target=str(resolved.relative_to(self.workspace_root)),
+            target=rel,
             category="file",
-            preview=diff or f"WRITE {path}",
+            preview=preview,
             timeout_s=self.go_timeout_s,
         )
-        if existed and sha256_file(resolved) != before_sha:
-            raise CasConflictError(f"File {path!r} changed on disk while awaiting GO approval.")
-
-        bak = self._save_backup(resolved, action="write_file", existed=existed)
         data = content.encode("utf-8")
-        _atomic_write_bytes(resolved, data)
-        after_sha = sha256_bytes(data)
+        with self._acquire_path_locks(resolved):
+            self._check_mutation_gates("write_file")
+            resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=not existed)
+            if resolved_after != resolved:
+                raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
+            if existed:
+                if not resolved_after.exists() or sha256_file(resolved_after) != before_sha:
+                    raise CasConflictError(f"File {path!r} changed on disk while awaiting GO approval.")
+                bak = self._save_backup(resolved_after, action="write_file", existed=True)
+                _atomic_write_bytes(resolved_after, data)
+            else:
+                if resolved_after.exists():
+                    raise CasConflictError(f"File {path!r} was created concurrently while awaiting GO approval.")
+                bak = self._save_backup(resolved_after, action="write_file", existed=False)
+                _atomic_create_exclusive(resolved_after, data)
+            after_sha = sha256_bytes(data)
 
         self.ledger.append_event(
             event_type="mutation",
             action="write_file",
-            target=str(resolved.relative_to(self.workspace_root)),
+            target=rel,
             session_id=session_id,
             before_sha256=before_sha,
             after_sha256=after_sha,
@@ -618,7 +944,7 @@ class ToolsEngine:
             status="ok",
         )
         return {
-            "path": str(resolved.relative_to(self.workspace_root)),
+            "path": rel,
             "before_sha256": before_sha,
             "sha256": after_sha,
             "backup_id": bak["backup_id"],
@@ -634,8 +960,7 @@ class ToolsEngine:
         turn_id: str = "",
     ) -> dict[str, Any]:
         """Real atomic file deletion with CAS check, GO approval, .bak backup, and 1-click rollback."""
-        self._require_executor("delete_file")
-        check_killswitch(self.state_dir)
+        self._check_mutation_gates("delete_file")
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if resolved.is_dir():
             raise PathJailError(f"Refusing to delete directory via delete_file: {path!r}")
@@ -654,11 +979,15 @@ class ToolsEngine:
             preview=f"DELETE {rel}\nSHA-256: {actual_sha}\n(Automatic .bak backup will be saved for 1-click rollback.)",
             timeout_s=self.go_timeout_s,
         )
-        if sha256_file(resolved) != actual_sha:
-            raise CasConflictError(f"File {path!r} changed on disk while awaiting GO approval.")
-
-        bak = self._save_backup(resolved, action="delete_file", existed=True)
-        resolved.unlink()
+        with self._acquire_path_locks(resolved):
+            self._check_mutation_gates("delete_file")
+            resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
+            if resolved_after != resolved or resolved_after.is_dir():
+                raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
+            if sha256_file(resolved_after) != actual_sha:
+                raise CasConflictError(f"File {path!r} changed on disk while awaiting GO approval.")
+            bak = self._save_backup(resolved_after, action="delete_file", existed=True)
+            resolved_after.unlink()
 
         self.ledger.append_event(
             event_type="mutation",
@@ -679,6 +1008,75 @@ class ToolsEngine:
             "go_id": go["go_id"],
         }
 
+    def rename_file(
+        self,
+        src_path: str,
+        dst_path: str,
+        expected_sha256: str,
+        *,
+        session_id: str = "",
+        turn_id: str = "",
+    ) -> dict[str, Any]:
+        """First-class workspace file rename with path jail, CAS, GO approval, .bak backup, and P0 ledger."""
+        self._check_mutation_gates("rename_file")
+        src = resolve_workspace_path(src_path, self.workspace_root, allow_missing=False)
+        dst = resolve_workspace_path(dst_path, self.workspace_root, allow_missing=True)
+        if src.is_dir():
+            raise PathJailError(f"Refusing to rename directory via rename_file: {src_path!r}")
+        if src == dst:
+            raise ValueError("Source and destination paths must differ.")
+        if dst.exists():
+            raise CasConflictError(f"Destination already exists: {dst_path!r}")
+        actual_sha = sha256_file(src)
+        if actual_sha != (expected_sha256 or "").strip().lower():
+            raise CasConflictError(
+                f"CAS mismatch on rename_file {src_path!r}: expected {expected_sha256!r}, actual {actual_sha!r}."
+            )
+        src_rel = str(src.relative_to(self.workspace_root))
+        dst_rel = str(dst.relative_to(self.workspace_root))
+        go = self.go_broker.request_approval(
+            session_id=session_id,
+            turn_id=turn_id,
+            tool="rename_file",
+            target=src_rel,
+            extra_targets=[dst_rel],
+            category="file",
+            preview=f"RENAME {src_rel} -> {dst_rel}\nSHA-256: {actual_sha}\n(Automatic .bak backup saved for 1-click rollback.)",
+            timeout_s=self.go_timeout_s,
+        )
+        with self._acquire_path_locks(src, dst):
+            self._check_mutation_gates("rename_file")
+            src_after = resolve_workspace_path(src_path, self.workspace_root, allow_missing=False)
+            dst_after = resolve_workspace_path(dst_path, self.workspace_root, allow_missing=True)
+            if src_after != src or dst_after != dst or src_after.is_dir():
+                raise PathJailError(f"Path targets changed while awaiting GO approval: {src_path!r} -> {dst_path!r}")
+            if dst_after.exists():
+                raise CasConflictError(f"Destination {dst_path!r} was created while awaiting GO approval.")
+            if sha256_file(src_after) != actual_sha:
+                raise CasConflictError(f"Source file {src_path!r} changed on disk while awaiting GO approval.")
+            bak = self._save_backup(src_after, action="rename_file", existed=True, renamed_to=dst_after)
+            dst_after.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(src_after, dst_after)
+
+        self.ledger.append_event(
+            event_type="mutation",
+            action="rename_file",
+            target=f"{src_rel} -> {dst_rel}",
+            session_id=session_id,
+            before_sha256=actual_sha,
+            after_sha256=actual_sha,
+            rollback=bak["backup_id"],
+            go_id=go["go_id"],
+            status="ok",
+        )
+        return {
+            "src_path": src_rel,
+            "dst_path": dst_rel,
+            "sha256": actual_sha,
+            "backup_id": bak["backup_id"],
+            "go_id": go["go_id"],
+        }
+
     def run_shell(
         self,
         command: str,
@@ -693,20 +1091,24 @@ class ToolsEngine:
         if classification == "denied":
             raise CommandPolicyError(f"Shell command denied by security policy: {redact_secrets(command)!r}")
         if classification == "mutating":
-            self._require_executor("run_shell(mutating)")
+            self._check_mutation_gates("run_shell(mutating)")
 
         go_id = ""
         if classification == "mutating" or not self.auto_go_ro:
+            preview = _format_go_preview(f"SHELL ({classification}):", command)
             go = self.go_broker.request_approval(
                 session_id=session_id,
                 turn_id=turn_id,
                 tool="run_shell",
                 target=command[:120],
                 category="shell",
-                preview=f"SHELL ({classification}):\n{command}",
+                preview=preview,
                 timeout_s=self.go_timeout_s,
             )
             go_id = go["go_id"]
+            check_killswitch(self.state_dir)
+            if classification == "mutating":
+                self.ledger.check_not_halted()
 
         argv = _detect_shell_argv(command)
         proc = subprocess.run(
@@ -759,6 +1161,17 @@ class ToolsEngine:
         args = call.get("args") or {}
         p_sha = str(call.get("payload_sha256") or payload_sha256({"id": call_id, "tool": tool, "args": args}))
 
+        try:
+            check_killswitch(self.state_dir)
+        except Exception as exc:
+            return {
+                "id": call_id,
+                "ok": False,
+                "role": self.role,
+                "tool": tool,
+                "error": redact_secrets(str(exc)),
+            }
+
         with self._idempotency_lock:
             existing = self._idempotency.get(call_id)
         if existing is not None:
@@ -790,6 +1203,19 @@ class ToolsEngine:
                 res = self.write_file(session_id=session_id, turn_id=turn_id, **args)
             elif tool == "delete_file":
                 res = self.delete_file(session_id=session_id, turn_id=turn_id, **args)
+            elif tool == "rename_file":
+                norm_args = dict(args)
+                if "src_path" not in norm_args:
+                    for alias in ("old_path", "path", "src"):
+                        if alias in norm_args:
+                            norm_args["src_path"] = norm_args.pop(alias)
+                            break
+                if "dst_path" not in norm_args:
+                    for alias in ("new_path", "dst", "dest_path"):
+                        if alias in norm_args:
+                            norm_args["dst_path"] = norm_args.pop(alias)
+                            break
+                res = self.rename_file(session_id=session_id, turn_id=turn_id, **norm_args)
             elif tool == "run_shell":
                 res = self.run_shell(session_id=session_id, turn_id=turn_id, **args)
             else:
@@ -804,6 +1230,5 @@ class ToolsEngine:
                 "error": redact_secrets(str(exc)),
             }
 
-        with self._idempotency_lock:
-            self._idempotency[call_id] = (p_sha, out)
+        self._persist_idempotency(call_id, p_sha, out)
         return out

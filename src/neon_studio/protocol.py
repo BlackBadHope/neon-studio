@@ -22,7 +22,7 @@ UNCLOSED_PROTOCOL_FENCE_RE = re.compile(r"(?m)^[ \t]*`{3,}(?:gemini-tool-call|ge
 
 TRUNCATED_TOOL_CALL_HINT_RE = re.compile(
     r'"id"\s*:\s*"[A-Za-z0-9._:-]{1,96}"\s*,\s*"tool"\s*:\s*"[A-Za-z0-9_.-]+"'
-    r'|"tool"\s*:\s*"(?:read_file|list_dir|search_text|file_sha256|create_file|patch_file|write_file|delete_file|run_shell)"\s*,\s*"args"\s*:',
+    r'|"tool"\s*:\s*"(?:read_file|list_dir|search_text|file_sha256|create_file|patch_file|write_file|delete_file|rename_file|run_shell)"\s*,\s*"args"\s*:',
     re.DOTALL,
 )
 
@@ -87,8 +87,8 @@ def _validate_final(item: Any) -> dict[str, Any]:
     }
 
 
-def _classify_fallback_json(parsed: Any) -> tuple[str | None, list[Any]]:
-    """Classify raw/generic-fenced JSON when Gemini Web strips markdown fence headers."""
+def _classify_ui_strip_json(parsed: Any) -> str | None:
+    """Identify leaked protocol JSON inside ```json fences strictly for UI display cleanup (NEVER executed)."""
     if isinstance(parsed, list) and parsed:
         if all(
             isinstance(x, dict)
@@ -97,11 +97,11 @@ def _classify_fallback_json(parsed: Any) -> tuple[str | None, list[Any]]:
             and "ok" not in x
             for x in parsed
         ):
-            return "gemini-tool-call", parsed
-        return None, []
+            return "gemini-tool-call"
+        return None
     if isinstance(parsed, dict):
         if isinstance(parsed.get("id"), str) and isinstance(parsed.get("tool"), str) and "ok" not in parsed:
-            return "gemini-tool-call", [parsed]
+            return "gemini-tool-call"
         if (
             isinstance(parsed.get("summary"), str)
             and parsed.get("summary", "").strip()
@@ -112,30 +112,12 @@ def _classify_fallback_json(parsed: Any) -> tuple[str | None, list[Any]]:
                 or "verdict" in parsed
             )
         ):
-            return "gemini-final", [parsed]
-    return None, []
-
-
-def _extract_fallback_json_candidates(text: str) -> list[str]:
-    out: list[str] = []
-    decoder = json.JSONDecoder()
-    i = 0
-    n = len(text)
-    while i < n:
-        if text[i] in "{[":
-            try:
-                _, end = decoder.raw_decode(text, i)
-                out.append(text[i:end])
-                i = end
-                continue
-            except json.JSONDecodeError:
-                pass
-        i += 1
-    return out
+            return "gemini-final"
+    return None
 
 
 def extract_protocol_messages(text: str) -> dict[str, Any]:
-    """Extract deterministic protocol blocks (and detect truncated tool-call JSON) from a Gemini Web response."""
+    """Extract deterministic protocol blocks strictly from explicit fenced blocks (zero prose-JSON fallback)."""
     tool_calls: list[dict[str, Any]] = []
     finals: list[dict[str, Any]] = []
     tool_results: list[dict[str, Any]] = []
@@ -175,28 +157,12 @@ def extract_protocol_messages(text: str) -> dict[str, Any]:
     if not found_explicit and raw_text.strip():
         if UNCLOSED_PROTOCOL_FENCE_RE.search(raw_text):
             parse_errors.append("Unclosed gemini-tool-call or gemini-final fenced block (truncated response).")
-        for snippet in _extract_fallback_json_candidates(raw_text):
-            try:
-                parsed = loads_strict(snippet)
-            except Exception:
-                continue
-            kind, items = _classify_fallback_json(parsed)
-            if kind == "gemini-tool-call":
-                for item in items:
-                    try:
-                        tool_calls.append(_validate_tool_call(item))
-                    except Exception as exc:
-                        parse_errors.append(f"Invalid tool call: {exc}")
-            elif kind == "gemini-final":
-                for item in items:
-                    try:
-                        finals.append(_validate_final(item))
-                    except Exception as exc:
-                        parse_errors.append(f"Invalid gemini-final: {exc}")
-
-        if not tool_calls and not finals and not tool_results and not parse_errors:
-            if TRUNCATED_TOOL_CALL_HINT_RE.search(raw_text) and '"ok"' not in raw_text:
-                parse_errors.append("Truncated or malformed gemini-tool-call JSON detected.")
+        elif (
+            TRUNCATED_TOOL_CALL_HINT_RE.search(raw_text)
+            and '"ok"' not in raw_text
+            and (raw_text.count("{") > raw_text.count("}") or raw_text.count("[") > raw_text.count("]"))
+        ):
+            parse_errors.append("Truncated or malformed gemini-tool-call JSON detected.")
 
     return {
         "tool_calls": tool_calls,
@@ -221,7 +187,7 @@ def clean_studio_reply(raw_text: str, fin: dict[str, Any] | None = None) -> str:
             return m.group(0)
         try:
             parsed = loads_strict(body)
-            kind, _ = _classify_fallback_json(parsed)
+            kind = _classify_ui_strip_json(parsed)
             if kind in ("gemini-final", "gemini-tool-call"):
                 return ""
         except Exception:

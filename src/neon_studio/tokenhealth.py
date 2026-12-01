@@ -17,7 +17,7 @@ class TokenHealthTracker:
         self,
         *,
         state_dir: Path | str | None = None,
-        warn_thresholds: tuple[int, ...] = (75, 90, 98),
+        warn_thresholds: tuple[int, ...] = (85, 90, 98),
     ) -> None:
         base = Path(state_dir) if state_dir is not None else default_state_dir()
         self.dir = base / "tokenhealth"
@@ -60,7 +60,7 @@ class TokenHealthTracker:
             self._append_jsonl(self.usage_log, entry)
 
             for bucket_name, pct in (("5h", entry["current_pct"]), ("weekly", entry["weekly_pct"])):
-                if not isinstance(pct, int):
+                if not isinstance(pct, (int, float)) or isinstance(pct, bool):
                     continue
                 for thr in self.warn_thresholds:
                     key = (bucket_name, thr)
@@ -108,11 +108,11 @@ class TokenHealthTracker:
             self._append_jsonl(self.turns_log, rec)
         return rec
 
-    def estimate_burn_rate_per_hour(self) -> float | None:
-        """Estimate 5h quota % burn rate per hour from recent usage_history.jsonl points."""
+    def estimate_burn_rate_per_hour(self, *, window_seconds: float = 3600.0) -> float | None:
+        """Estimate 5h quota % burn rate per hour over the most recent monotonic sliding window."""
         if not self.usage_log.exists():
             return None
-        points: list[tuple[float, int]] = []
+        points: list[tuple[float, float]] = []
         with self.usage_log.open("r", encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
@@ -120,21 +120,97 @@ class TokenHealthTracker:
                     continue
                 try:
                     rec = json.loads(line)
-                    if isinstance(rec.get("current_pct"), int) and isinstance(rec.get("ts_epoch"), (int, float)):
-                        points.append((float(rec["ts_epoch"]), int(rec["current_pct"])))
+                    pct = rec.get("current_pct")
+                    ts = rec.get("ts_epoch")
+                    if (
+                        isinstance(pct, (int, float))
+                        and not isinstance(pct, bool)
+                        and isinstance(ts, (int, float))
+                        and not isinstance(ts, bool)
+                    ):
+                        points.append((float(ts), float(pct)))
                 except Exception:
                     continue
         if len(points) < 2:
             return None
-        t0, p0 = points[0]
-        t1, p1 = points[-1]
+
+        # Walk backward to isolate the current monotonic non-decreasing segment (handles 5h quota resets)
+        seg_start = len(points) - 1
+        for i in range(len(points) - 1, 0, -1):
+            if points[i][1] < points[i - 1][1]:
+                break
+            seg_start = i - 1
+        segment = points[seg_start:]
+        if len(segment) < 2:
+            return 0.0
+
+        latest_t = segment[-1][0]
+        cutoff = latest_t - max(60.0, float(window_seconds))
+        windowed = [pt for pt in segment if pt[0] >= cutoff]
+        if len(windowed) >= 2:
+            t0, p0 = windowed[0]
+            t1, p1 = windowed[-1]
+        else:
+            t0, p0 = segment[0]
+            t1, p1 = segment[-1]
+
         dt_hours = (t1 - t0) / 3600.0
         if dt_hours <= 0.0001 or p1 < p0:
             return 0.0
         return round((p1 - p0) / dt_hours, 2)
 
+    def is_auto_brake_active(self, threshold_pct: float = 85.0) -> dict[str, Any]:
+        """Return whether the quota auto-brake is active for the given threshold (default 85%)."""
+        thr = float(threshold_pct)
+        with self._lock:
+            cur = self._last_usage.get("current_pct")
+            wk = self._last_usage.get("weekly_pct")
+
+        cur_ok = isinstance(cur, (int, float)) and not isinstance(cur, bool)
+        wk_ok = isinstance(wk, (int, float)) and not isinstance(wk, bool)
+        if not cur_ok and not wk_ok:
+            return {
+                "active": False,
+                "pct": 0.0,
+                "threshold": thr,
+                "reason": "No usage data recorded yet.",
+            }
+
+        cur_f = float(cur) if cur_ok else -1.0
+        wk_f = float(wk) if wk_ok else -1.0
+        max_pct = max(v for v in (cur_f, wk_f) if v >= 0.0)
+
+        if cur_ok and cur_f >= thr and wk_ok and wk_f >= thr:
+            return {
+                "active": True,
+                "pct": max_pct,
+                "threshold": thr,
+                "reason": f"5h ({cur_f:.0f}%) and weekly ({wk_f:.0f}%) quota reached auto-brake threshold ({thr:.0f}%).",
+            }
+        if cur_ok and cur_f >= thr:
+            return {
+                "active": True,
+                "pct": cur_f,
+                "threshold": thr,
+                "reason": f"5h quota usage ({cur_f:.0f}%) reached auto-brake threshold ({thr:.0f}%).",
+            }
+        if wk_ok and wk_f >= thr:
+            return {
+                "active": True,
+                "pct": wk_f,
+                "threshold": thr,
+                "reason": f"Weekly quota usage ({wk_f:.0f}%) reached auto-brake threshold ({thr:.0f}%).",
+            }
+        return {
+            "active": False,
+            "pct": max_pct,
+            "threshold": thr,
+            "reason": f"Usage ({max_pct:.0f}%) is below auto-brake threshold ({thr:.0f}%).",
+        }
+
     def get_summary(self) -> dict[str, Any]:
         with self._lock:
             snap = dict(self._last_usage)
         snap["burn_rate_pct_per_hour"] = self.estimate_burn_rate_per_hour()
+        snap["auto_brake"] = self.is_auto_brake_active()
         return snap
