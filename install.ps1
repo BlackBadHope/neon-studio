@@ -6,7 +6,8 @@
 param(
     [switch]$DryRun,
     [switch]$NoLaunch,
-    [string]$Source = ""
+    [string]$Source = "",
+    [string]$Ref = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -73,16 +74,29 @@ function Test-LoopbackPort([int]$Port) {
 $isDry = $DryRun -or ($env:NEON_STUDIO_INSTALL_DRY_RUN -eq "1")
 $skipLaunch = $NoLaunch -or ($env:NEON_STUDIO_NO_LAUNCH -eq "1")
 $neonHome = if ($env:NEON_STUDIO_HOME) { $env:NEON_STUDIO_HOME } else { Join-Path $env:USERPROFILE ".neon-studio" }
+$defaultWorkspace = Join-Path $env:USERPROFILE "NeonStudioWorkspace"
 $venvDir = Join-Path $neonHome "venv"
 $binDir = Join-Path $neonHome "bin"
+$effRef = if ($Ref) {
+    $Ref.Trim()
+} elseif ($env:NEON_STUDIO_REF) {
+    $env:NEON_STUDIO_REF.Trim()
+} else {
+    "main"
+}
+if ($effRef -notmatch '^[A-Za-z0-9._/\-]+$') {
+    Write-Host "ERROR: Invalid -Ref value '$effRef'." -ForegroundColor Red
+    return
+}
+
 $pkgSource = if ($Source) {
     $Source
 } elseif ($env:NEON_STUDIO_SOURCE) {
     $env:NEON_STUDIO_SOURCE
 } elseif (Get-Command git -ErrorAction SilentlyContinue) {
-    "git+https://github.com/BlackBadHope/neon-studio.git"
+    "git+https://github.com/BlackBadHope/neon-studio.git@$effRef"
 } else {
-    "https://github.com/BlackBadHope/neon-studio/archive/refs/heads/main.zip"
+    "https://github.com/BlackBadHope/neon-studio/archive/$effRef.zip"
 }
 
 Write-Step "Checking Python >= 3.10..."
@@ -91,18 +105,19 @@ if (-not $py) {
     Write-Host "ERROR: Python 3.10 or newer is required." -ForegroundColor Red
     Write-Host "Install Python in one command, then re-run this installer:" -ForegroundColor Yellow
     Write-Host "  winget install -e --id Python.Python.3.12" -ForegroundColor White
-    exit 1
+    return
 }
 Write-Step "Found Python: $($py.Path)"
 
 $sysBrowser = Find-SystemChromium
 if ($isDry) {
-    Write-Step "Dry-run passed: home=$neonHome, source=$pkgSource, systemBrowser=$($sysBrowser -ne $null)"
-    exit 0
+    Write-Step "Dry-run passed: home=$neonHome, ref=$effRef, source=$pkgSource, workspace=$defaultWorkspace, systemBrowser=$($sysBrowser -ne $null)"
+    return
 }
 
 New-Item -ItemType Directory -Path $neonHome -Force | Out-Null
 New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+New-Item -ItemType Directory -Path $defaultWorkspace -Force | Out-Null
 
 $venvPy = Join-Path $venvDir "Scripts\python.exe"
 $venvPyw = Join-Path $venvDir "Scripts\pythonw.exe"
@@ -141,7 +156,7 @@ if (($userPath -split ";") -notcontains $binDir) {
     Write-Step "Added $binDir to your User PATH ('neon-studio' command is now available everywhere)."
 }
 
-# Create silent background launcher script for Desktop shortcut
+# Create silent background launcher script for Desktop shortcut (strictly scoped to %USERPROFILE%\NeonStudioWorkspace)
 $launcherPs1 = Join-Path $neonHome "launch-neon-studio.ps1"
 @"
 `$ErrorActionPreference = 'SilentlyContinue'
@@ -156,32 +171,36 @@ try {
 } catch {}
 if (`$open) {
     Start-Process `$url | Out-Null
-    exit 0
+    return
 }
 `$pyw = "$venvPyw"
 if (-not (Test-Path -LiteralPath `$pyw)) { `$pyw = "$venvPy" }
-`$workDir = [Environment]::GetFolderPath('UserProfile')
+`$workDir = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'NeonStudioWorkspace'
+if (-not (Test-Path -LiteralPath `$workDir)) {
+    New-Item -ItemType Directory -Path `$workDir -Force | Out-Null
+}
 `$safeWorkDir = if (`$workDir.EndsWith('\')) { "`$workDir\" } else { `$workDir }
 Start-Process -FilePath `$pyw -ArgumentList "-m neon_studio --root `"`$safeWorkDir`" --port `$port" -WorkingDirectory `$workDir -WindowStyle Hidden | Out-Null
 "@ | Set-Content -LiteralPath $launcherPs1 -Encoding UTF8
 
-# Create Desktop shortcut "Neon Studio.lnk"
+# Create Desktop shortcut "Neon Studio.lnk" (prefer pwsh.exe over legacy powershell.exe)
 try {
     $desktopDir = [Environment]::GetFolderPath("Desktop")
     if ($desktopDir -and (Test-Path -LiteralPath $desktopDir)) {
         $lnkPath = Join-Path $desktopDir "Neon Studio.lnk"
         $wsh = New-Object -ComObject WScript.Shell
         $sc = $wsh.CreateShortcut($lnkPath)
-        $psExe = (Get-Command powershell.exe -ErrorAction SilentlyContinue).Source
+        $psExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+        if (-not $psExe) { $psExe = (Get-Command powershell.exe -ErrorAction SilentlyContinue).Source }
         if (-not $psExe) { $psExe = "powershell.exe" }
         $sc.TargetPath = $psExe
         $sc.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcherPs1`""
-        $sc.WorkingDirectory = $env:USERPROFILE
+        $sc.WorkingDirectory = $defaultWorkspace
         $sc.WindowStyle = 7
         $sc.Description = "Neon Studio — Local Fail-Closed AI Coding Studio"
         if ($sysBrowser) { $sc.IconLocation = "$sysBrowser,0" }
         $sc.Save()
-        Write-Step "Created Desktop shortcut: $lnkPath"
+        Write-Step "Created Desktop shortcut: $lnkPath (root=$defaultWorkspace)"
     }
 } catch {
     Write-Step "Note: Skipped Desktop shortcut creation ($($_.Exception.Message))"
@@ -189,10 +208,17 @@ try {
 
 if (-not $skipLaunch) {
     $launchExe = if (Test-Path -LiteralPath $venvPyw) { $venvPyw } else { $venvPy }
-    $workRoot = (Get-Location).Path
+    $curDir = (Get-Location).Path
+    $homeNorm = ([Environment]::GetFolderPath('UserProfile')).TrimEnd('\')
+    $sysNorm = (Join-Path $env:SystemRoot "System32").TrimEnd('\')
+    $workRoot = if ($curDir.TrimEnd('\') -ieq $homeNorm -or $curDir.TrimEnd('\') -ieq $sysNorm) {
+        $defaultWorkspace
+    } else {
+        $curDir
+    }
     $safeWorkRoot = if ($workRoot.EndsWith('\')) { "$workRoot\" } else { $workRoot }
     if (Test-LoopbackPort 18955) {
-        Write-Step "Starting Neon Studio for $workRoot..."
+        Write-Step "Starting Neon Studio for $workRoot (port 18955 busy — auto-selecting free port)..."
         Start-Process -FilePath $launchExe -ArgumentList "-m neon_studio --root `"$safeWorkRoot`"" -WorkingDirectory $workRoot -WindowStyle Hidden | Out-Null
     } else {
         Write-Step "Starting Neon Studio on http://127.0.0.1:18955 for $workRoot..."
@@ -201,7 +227,7 @@ if (-not $skipLaunch) {
     Write-Host ""
     Write-Host "Neon Studio v0.2.0 is ready! Your browser will open automatically." -ForegroundColor Green
     Write-Host "  - Anytime in any project folder, run: neon-studio" -ForegroundColor Gray
-    Write-Host "  - Or double-click 'Neon Studio' on your Desktop!" -ForegroundColor Gray
+    Write-Host "  - Or double-click 'Neon Studio' on your Desktop (workspace: $defaultWorkspace)!" -ForegroundColor Gray
 } else {
     Write-Step "Installation complete! Run 'neon-studio' in any repository to start."
 }
