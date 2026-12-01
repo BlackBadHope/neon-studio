@@ -381,7 +381,7 @@ def test_sse_last_event_id_replay_uploads_and_settings_persistence(tmp_path: Pat
 
 def test_dom_clean_response_js_converts_gfm_tables_and_strips_thoughts() -> None:
     exe = detect_browser_executable()
-    from playwright.sync_api import sync_playwright
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
 
     sample_html = """
     <model-response>
@@ -605,35 +605,39 @@ def test_round1_qa_fixes_anti_occlusion_favicon_xss_and_empty_chat_url_guard(tmp
         assert r_fav.status == 200
         assert b"<svg" in fav_body
 
-        # Real headless browser zero-console-error check
+        # Real headless browser zero-console-error check (runs when optional [web] Playwright is installed)
         exe = detect_browser_executable()
-        from playwright.sync_api import sync_playwright
-
-        launch_kw: dict[str, Any] = {"headless": True}
-        if exe:
-            launch_kw["executable_path"] = exe
         try:
-            with sync_playwright() as pw:
-                br = pw.chromium.launch(**launch_kw)
-                try:
-                    pg = br.new_page()
-                    console_errors: list[str] = []
-                    page_errors: list[str] = []
-                    pg.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-                    pg.on("pageerror", lambda err: page_errors.append(str(err)))
-                    pg.goto(f"http://127.0.0.1:{srv.port}/", wait_until="load", timeout=10000)
-                    pg.wait_for_function(
-                        "() => document.getElementById('sse-status') && document.getElementById('sse-status').textContent === 'SSE: connected'",
-                        timeout=5000,
-                    )
-                    pg.wait_for_timeout(400)
-                    assert console_errors == [], f"Browser console errors: {console_errors}"
-                    assert page_errors == [], f"Browser page errors: {page_errors}"
-                finally:
-                    br.close()
-        except Exception as exc:
-            if "Executable doesn't exist" not in str(exc):
-                raise
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            sync_playwright = None  # type: ignore[assignment]
+
+        if sync_playwright is not None:
+            launch_kw: dict[str, Any] = {"headless": True}
+            if exe:
+                launch_kw["executable_path"] = exe
+            try:
+                with sync_playwright() as pw:
+                    br = pw.chromium.launch(**launch_kw)
+                    try:
+                        pg = br.new_page()
+                        console_errors: list[str] = []
+                        page_errors: list[str] = []
+                        pg.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                        pg.on("pageerror", lambda err: page_errors.append(str(err)))
+                        pg.goto(f"http://127.0.0.1:{srv.port}/", wait_until="load", timeout=10000)
+                        pg.wait_for_function(
+                            "() => document.getElementById('sse-status') && document.getElementById('sse-status').textContent === 'SSE: connected'",
+                            timeout=5000,
+                        )
+                        pg.wait_for_timeout(400)
+                        assert console_errors == [], f"Browser console errors: {console_errors}"
+                        assert page_errors == [], f"Browser page errors: {page_errors}"
+                    finally:
+                        br.close()
+            except Exception as exc:
+                if "Executable doesn't exist" not in str(exc):
+                    raise
     finally:
         srv.shutdown()
 
