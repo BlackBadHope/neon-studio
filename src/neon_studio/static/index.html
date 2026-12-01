@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Neon Studio — Local Fail-Closed AI Coding Studio</title>
+<style>
+  :root {
+    --bg: #090b0f;
+    --surface: #131822;
+    --surface-2: #19202e;
+    --border: #242f42;
+    --text: #e6edf3;
+    --muted: #8b9bb4;
+    --emerald: #10b981;
+    --emerald-dim: rgba(16, 185, 129, 0.14);
+    --blue: #60a5fa;
+    --blue-dim: rgba(96, 165, 250, 0.14);
+    --amber: #f59e0b;
+    --danger: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 13px;
+  }
+  .app { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+  .sidebar {
+    background: var(--surface); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .brand {
+    padding: 14px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand-title { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; color: var(--emerald); font-family: var(--mono); }
+  .badge {
+    font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 4px;
+    background: var(--emerald-dim); color: var(--emerald); border: 1px solid rgba(16,185,129,0.35);
+  }
+  .badge.ro { background: var(--blue-dim); color: var(--blue); border-color: rgba(96,165,250,0.35); }
+  .sidebar-actions { padding: 10px 12px; display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
+  button, select, input, textarea {
+    font-family: inherit; font-size: 12px; color: var(--text);
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 10px; outline: none;
+  }
+  button { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+  button:hover { border-color: var(--blue); }
+  button.primary { background: var(--emerald); color: #04130d; font-weight: 600; border-color: var(--emerald); }
+  button.primary:hover { filter: brightness(1.08); }
+  button.blue { background: var(--blue-dim); color: var(--blue); border-color: rgba(96,165,250,0.4); }
+  button.danger { background: rgba(239,68,68,0.14); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
+  .sessions-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .session-item {
+    padding: 9px 10px; border-radius: 6px; border: 1px solid transparent;
+    background: rgba(255,255,255,0.02); cursor: pointer;
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  }
+  .session-item.active { background: var(--surface-2); border-color: var(--emerald); }
+  .session-meta { min-width: 0; flex: 1; }
+  .session-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .session-sub { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 2px; }
+  .usage-box {
+    padding: 10px 12px; border-top: 1px solid var(--border);
+    background: rgba(9,11,15,0.45);
+  }
+  .usage-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .bar { height: 6px; background: #1e2736; border-radius: 4px; overflow: hidden; margin-bottom: 8px; }
+  .bar-fill { height: 100%; background: var(--emerald); width: 0%; transition: width 0.25s; }
+  .bar-fill.blue { background: var(--blue); }
+  .footer-link {
+    padding: 8px 12px; border-top: 1px solid var(--border);
+    font-size: 11px; color: var(--muted); text-align: center;
+  }
+  .footer-link a { color: var(--blue); text-decoration: none; }
+  .footer-link a:hover { text-decoration: underline; }
+
+  .main { display: flex; flex-direction: column; min-height: 0; }
+  .topbar {
+    padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between;
+  }
+  .workspace-pill {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+    background: var(--bg); border: 1px solid var(--border); padding: 4px 8px; border-radius: 5px;
+    max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .chat-area {
+    flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg {
+    max-width: 900px; padding: 10px 13px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface);
+    white-space: pre-wrap; word-break: break-word; font-family: var(--sans); line-height: 1.5;
+  }
+  .msg.user { align-self: flex-end; background: #112233; border-color: rgba(96,165,250,0.35); }
+  .msg.assistant { align-self: flex-start; }
+  .msg.event { align-self: stretch; font-family: var(--mono); font-size: 11px; color: var(--muted); background: #0d121a; }
+  .msg.error { border-color: var(--danger); color: #fca5a5; }
+  .msg-head { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-bottom: 4px; }
+
+  .composer {
+    padding: 12px 16px; background: var(--surface); border-top: 1px solid var(--border);
+    display: flex; gap: 8px; align-items: flex-end;
+  }
+  .composer textarea {
+    flex: 1; min-height: 44px; max-height: 160px; resize: vertical;
+    background: var(--bg); font-family: var(--mono); font-size: 12px;
+  }
+
+  .panel-drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: 460px; max-width: 95vw;
+    background: var(--surface); border-left: 1px solid var(--border);
+    display: none; flex-direction: column; z-index: 40; box-shadow: -8px 0 32px rgba(0,0,0,0.6);
+  }
+  .panel-drawer.open { display: flex; }
+  .drawer-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .ledger-row {
+    padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--bg); font-family: var(--mono); font-size: 11px;
+  }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(4, 7, 12, 0.78);
+    display: none; align-items: center; justify-content: center; z-index: 60;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 680px; max-width: 95vw; max-height: 85vh;
+    background: var(--surface); border: 1px solid var(--emerald);
+    border-radius: 10px; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .modal-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+  .diff-pre {
+    margin: 0; padding: 10px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 6px; font-family: var(--mono); font-size: 11px; overflow-x: auto; max-height: 320px;
+    white-space: pre;
+  }
+  .modal-foot {
+    padding: 12px 16px; border-top: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-title">NEON STUDIO</span>
+      <span id="version-badge" class="badge">v__NEON_VERSION__</span>
+    </div>
+    <div class="sidebar-actions">
+      <button id="btn-new-session" class="primary" style="flex:1">+ New Tab</button>
+      <button id="btn-open-swarm" class="blue">Swarm</button>
+    </div>
+    <div id="sessions-list" class="sessions-list"></div>
+    <div class="usage-box">
+      <div class="usage-row"><span>5h Quota</span><span id="usage-5h">--%</span></div>
+      <div class="bar"><div id="bar-5h" class="bar-fill"></div></div>
+      <div class="usage-row"><span>Weekly Quota</span><span id="usage-week">--%</span></div>
+      <div class="bar"><div id="bar-week" class="bar-fill blue"></div></div>
+      <div style="display:flex;gap:6px;">
+        <button id="btn-refresh-usage" style="flex:1">Refresh /usage</button>
+        <button id="btn-open-ledger" style="flex:1">P0 Ledger</button>
+      </div>
+    </div>
+    <div class="footer-link">
+      Cloud Witness &amp; Remote Killswitch:
+      <a href="https://integrityharness.dev" target="_blank" rel="noopener noreferrer">integrityharness.dev</a>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="workspace-pill" id="workspace-pill" title="__NEON_WORKSPACE_ROOT__">root: __NEON_WORKSPACE_ROOT__</div>
+      <div class="controls">
+        <select id="sel-role" title="Session Mode">
+          <option value="executor">2-in-1 Executor+Auditor</option>
+          <option value="auditor">Read-Only Lock</option>
+        </select>
+        <select id="sel-model" title="Gemini Model">
+          <option value="gemini-4-neon">Gemini 4 Neon</option>
+          <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+          <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+          <option value="auto">Auto</option>
+        </select>
+        <select id="sel-reasoning" title="Reasoning Level">
+          <option value="high">Reasoning: High</option>
+          <option value="medium">Reasoning: Medium</option>
+          <option value="low">Reasoning: Low</option>
+        </select>
+        <button id="btn-revoke-go" class="danger" title="Instantly revoke all scoped GO grants for this session">Revoke GO</button>
+        <button id="btn-cancel-turn" title="Cancel active turn">Stop</button>
+      </div>
+    </header>
+
+    <section id="chat-area" class="chat-area"></section>
+
+    <footer class="composer">
+      <textarea id="prompt-input" placeholder="Ask Gemini 4 Neon to inspect, patch (CAS + GO), or audit your local repo..."></textarea>
+      <button id="btn-send" class="primary">Send</button>
+    </footer>
+  </main>
+</div>
+
+<!-- Interactive GO Approval & CAS Diff Modal -->
+<div id="go-modal" class="modal-backdrop">
+  <div class="modal">
+    <div class="modal-head">
+      <strong style="color:var(--emerald);font-family:var(--mono)">GO APPROVAL REQUIRED</strong>
+      <span id="go-meta" class="badge"></span>
+    </div>
+    <div class="modal-body">
+      <div id="go-target" style="font-family:var(--mono);font-size:12px;color:var(--blue)"></div>
+      <pre id="go-preview" class="diff-pre"></pre>
+    </div>
+    <div class="modal-foot">
+      <div style="display:flex;align-items:center;gap:6px;">
+        <label for="go-scope" style="color:var(--muted)">Scope:</label>
+        <select id="go-scope">
+          <option value="once">Once (this step only)</option>
+          <option value="turn_files">Turn files</option>
+          <option value="session_files">Session files</option>
+          <option value="session_all">Session all (files + shell)</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button id="btn-go-deny" class="danger">Deny</button>
+        <button id="btn-go-approve" class="primary">Approve GO</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 3-Stage Hybrid Web Swarm Modal -->
+<div id="swarm-modal" class="modal-backdrop">
+  <div class="modal">
+    <div class="modal-head">
+      <strong style="color:var(--blue);font-family:var(--mono)">3-STAGE HYBRID WEB SWARM</strong>
+      <button id="btn-close-swarm">Close</button>
+    </div>
+    <div class="modal-body">
+      <div style="color:var(--muted);font-size:12px;">
+        Stage 0 (Optional Web Recon) &rarr; Stage 1 (Gemini 4 Neon Executor under GO/CAS) &rarr; Stage 2 (Gemini 4 Carbon Independent RO Auditor).
+      </div>
+      <textarea id="swarm-goal" rows="4" placeholder="Describe the engineering objective for the 3-stage swarm..."></textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <select id="swarm-stage0">
+          <option value="none">Stage 0: Skip Web Recon</option>
+          <option value="deep_research">Stage 0: Deep Research</option>
+          <option value="google_search">Stage 0: Google Search</option>
+        </select>
+        <select id="swarm-rounds">
+          <option value="1">Max Rounds: 1</option>
+          <option value="2" selected>Max Rounds: 2</option>
+          <option value="3">Max Rounds: 3</option>
+        </select>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span style="color:var(--muted);font-size:11px;">All Stage 1 mutations still require GO approval &amp; P0 logging.</span>
+      <button id="btn-launch-swarm" class="primary">Launch Swarm</button>
+    </div>
+  </div>
+</div>
+
+<!-- Local P0 Ledger Drawer -->
+<div id="ledger-drawer" class="panel-drawer">
+  <div class="drawer-head">
+    <strong style="font-family:var(--mono);color:var(--emerald)">LOCAL P0 AUDIT LEDGER</strong>
+    <div style="display:flex;gap:6px;">
+      <button id="btn-verify-ledger" class="blue">Verify Chain</button>
+      <button id="btn-close-ledger">Close</button>
+    </div>
+  </div>
+  <div id="ledger-status" style="padding:8px 16px;font-family:var(--mono);font-size:11px;border-bottom:1px solid var(--border);color:var(--muted)"></div>
+  <div id="ledger-body" class="drawer-body"></div>
+</div>
+
+<script>
+(() => {
+  const CSRF = "__NEON_CSRF_TOKEN__";
+  const DEFAULT_ROLE = "__NEON_DEFAULT_ROLE__";
+  let sessions = [];
+  let activeSessionId = null;
+  let pendingGoQueue = [];
+
+  const $ = (id) => document.getElementById(id);
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ "X-Neon-CSRF": CSRF }, opts.headers || {});
+    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    const resp = await fetch(path, Object.assign({}, opts, { headers }));
+    return resp.json();
+  }
+
+  function appendChatNode(cls, headText, bodyText) {
+    const div = document.createElement("div");
+    div.className = "msg " + cls;
+    const head = document.createElement("div");
+    head.className = "msg-head";
+    head.textContent = headText;
+    const body = document.createElement("div");
+    body.textContent = bodyText;
+    div.appendChild(head);
+    div.appendChild(body);
+    $("chat-area").appendChild(div);
+    $("chat-area").scrollTop = $("chat-area").scrollHeight;
+  }
+
+  function renderSessions() {
+    const list = $("sessions-list");
+    list.textContent = "";
+    for (const s of sessions) {
+      const item = document.createElement("div");
+      item.className = "session-item" + (s.id === activeSessionId ? " active" : "");
+      item.onclick = () => selectSession(s.id);
+      const meta = document.createElement("div");
+      meta.className = "session-meta";
+      const title = document.createElement("div");
+      title.className = "session-title";
+      title.textContent = s.title;
+      const sub = document.createElement("div");
+      sub.className = "session-sub";
+      sub.textContent = `${s.role} · ${s.model} · ${s.status}`;
+      meta.appendChild(title);
+      meta.appendChild(sub);
+      const del = document.createElement("button");
+      del.textContent = "x";
+      del.title = "Delete tab";
+      del.onclick = async (e) => {
+        e.stopPropagation();
+        await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+        await loadSessions();
+      };
+      item.appendChild(meta);
+      item.appendChild(del);
+      list.appendChild(item);
+    }
+  }
+
+  function renderActiveSession() {
+    const area = $("chat-area");
+    area.textContent = "";
+    const s = sessions.find((x) => x.id === activeSessionId);
+    if (!s) return;
+    $("sel-role").value = s.role;
+    $("sel-role").disabled = DEFAULT_ROLE === "auditor";
+    $("sel-model").value = s.model;
+    $("sel-reasoning").value = s.reasoning;
+    for (const m of s.messages || []) {
+      appendChatNode(m.role === "user" ? "user" : (m.role === "error" ? "error" : "assistant"), `${m.role} · ${m.ts_utc || ""}`, m.content || "");
+    }
+  }
+
+  async function loadSessions() {
+    const data = await api("/api/sessions");
+    sessions = data.sessions || [];
+    if (!sessions.length) {
+      const created = await api("/api/sessions", { method: "POST", body: JSON.stringify({ title: "Tab 1" }) });
+      if (created.session) sessions = [created.session];
+    }
+    if (!activeSessionId || !sessions.some((s) => s.id === activeSessionId)) {
+      activeSessionId = sessions[0] ? sessions[0].id : null;
+    }
+    renderSessions();
+    renderActiveSession();
+  }
+
+  function selectSession(id) {
+    activeSessionId = id;
+    renderSessions();
+    renderActiveSession();
+  }
+
+  function showNextGoModal() {
+    if (!pendingGoQueue.length) {
+      $("go-modal").classList.remove("open");
+      return;
+    }
+    const req = pendingGoQueue[0];
+    $("go-meta").textContent = `${req.tool} (${req.category})`;
+    $("go-target").textContent = req.target || "";
+    $("go-preview").textContent = req.preview || "";
+    $("go-scope").value = "once";
+    $("go-modal").classList.add("open");
+  }
+
+  async function decideGo(approved) {
+    const req = pendingGoQueue.shift();
+    if (!req) return;
+    await api(`/api/go/${encodeURIComponent(req.go_id)}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ approved, scope: $("go-scope").value }),
+    });
+    showNextGoModal();
+  }
+
+  function renderUsage(u) {
+    if (!u) return;
+    const c = typeof u.current_pct === "number" ? u.current_pct : null;
+    const w = typeof u.weekly_pct === "number" ? u.weekly_pct : null;
+    $("usage-5h").textContent = c !== null ? `${c}%` : "--%";
+    $("usage-week").textContent = w !== null ? `${w}%` : "--%";
+    $("bar-5h").style.width = `${c !== null ? Math.min(100, c) : 0}%`;
+    $("bar-week").style.width = `${w !== null ? Math.min(100, w) : 0}%`;
+  }
+
+  async function loadLedger() {
+    const data = await api("/api/ledger?limit=80");
+    const v = data.verify || {};
+    $("ledger-status").textContent = `Chain: ${v.ok ? "VERIFIED PASS" : "TAMPERED"} · ${v.count || 0} events · head ${(v.head_hash || "").slice(0, 14)}...`;
+    const body = $("ledger-body");
+    body.textContent = "";
+    for (const ev of (data.events || []).slice().reverse()) {
+      const row = document.createElement("div");
+      row.className = "ledger-row";
+      const line = document.createElement("div");
+      line.textContent = `#${ev.seq} [${ev.event_type}] ${ev.action} -> ${ev.target || "-"} (${ev.status})`;
+      row.appendChild(line);
+      if (ev.rollback && String(ev.rollback).startsWith("bak-")) {
+        const rb = document.createElement("button");
+        rb.textContent = `Rollback (${ev.rollback})`;
+        rb.style.marginTop = "6px";
+        rb.onclick = async () => {
+          const r = await api("/api/rollback", { method: "POST", body: JSON.stringify({ backup_id: ev.rollback, session_id: activeSessionId || "" }) });
+          appendChatNode("event", "rollback", JSON.stringify(r));
+          await loadLedger();
+        };
+        row.appendChild(rb);
+      }
+      body.appendChild(row);
+    }
+  }
+
+  function connectSSE() {
+    const es = new EventSource(`/api/events?token=${encodeURIComponent(CSRF)}`);
+    es.onmessage = (e) => {
+      try {
+        const evt = JSON.parse(e.data);
+        if (evt.type === "go_requested") {
+          pendingGoQueue.push(evt);
+          showNextGoModal();
+        } else if (evt.type === "usage_updated") {
+          renderUsage(evt.usage);
+        } else if (evt.type === "tool_call" || evt.type === "tool_result" || evt.type === "swarm_stage" || evt.type === "swarm_completed") {
+          appendChatNode("event", evt.type, JSON.stringify(evt));
+        } else if (evt.type === "turn_completed" || evt.type === "turn_error" || evt.type === "session_created" || evt.type === "session_updated") {
+          loadSessions();
+        }
+      } catch (_) {}
+    };
+  }
+
+  $("btn-new-session").onclick = async () => {
+    const r = await api("/api/sessions", { method: "POST", body: JSON.stringify({ title: `Tab ${sessions.length + 1}` }) });
+    if (r.session) activeSessionId = r.session.id;
+    await loadSessions();
+  };
+
+  async function syncSettings() {
+    if (!activeSessionId) return;
+    await api(`/api/sessions/${encodeURIComponent(activeSessionId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        role: $("sel-role").value,
+        model: $("sel-model").value,
+        reasoning: $("sel-reasoning").value,
+      }),
+    });
+  }
+  $("sel-role").onchange = syncSettings;
+  $("sel-model").onchange = syncSettings;
+  $("sel-reasoning").onchange = syncSettings;
+
+  $("btn-send").onclick = async () => {
+    const msg = $("prompt-input").value.trim();
+    if (!msg || !activeSessionId) return;
+    $("prompt-input").value = "";
+    appendChatNode("user", "user", msg);
+    const r = await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ message: msg }),
+    });
+    if (!r.ok) appendChatNode("error", "error", r.error || "Request failed");
+  };
+
+  $("btn-cancel-turn").onclick = async () => {
+    if (!activeSessionId) return;
+    await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/cancel`, { method: "POST", body: "{}" });
+  };
+
+  $("btn-revoke-go").onclick = async () => {
+    if (!activeSessionId) return;
+    const r = await api("/api/go-scope/revoke", { method: "POST", body: JSON.stringify({ session_id: activeSessionId }) });
+    appendChatNode("event", "go_scope_revoked", JSON.stringify(r));
+  };
+
+  $("btn-go-approve").onclick = () => decideGo(true);
+  $("btn-go-deny").onclick = () => decideGo(false);
+
+  $("btn-open-swarm").onclick = () => $("swarm-modal").classList.add("open");
+  $("btn-close-swarm").onclick = () => $("swarm-modal").classList.remove("open");
+  $("btn-launch-swarm").onclick = async () => {
+    const goal = $("swarm-goal").value.trim();
+    if (!goal) return;
+    $("swarm-modal").classList.remove("open");
+    const r = await api("/api/swarm", {
+      method: "POST",
+      body: JSON.stringify({
+        goal,
+        stage0_tool: $("swarm-stage0").value,
+        max_rounds: Number($("swarm-rounds").value),
+      }),
+    });
+    appendChatNode("event", "swarm_started", JSON.stringify(r));
+  };
+
+  $("btn-open-ledger").onclick = async () => {
+    $("ledger-drawer").classList.add("open");
+    await loadLedger();
+  };
+  $("btn-close-ledger").onclick = () => $("ledger-drawer").classList.remove("open");
+  $("btn-verify-ledger").onclick = loadLedger;
+
+  $("btn-refresh-usage").onclick = async () => {
+    const r = await api("/api/usage/refresh", { method: "POST", body: "{}" });
+    renderUsage(r.usage);
+  };
+
+  (async () => {
+    await loadSessions();
+    const u = await api("/api/usage");
+    renderUsage(u.usage);
+    const pending = await api("/api/go/pending");
+    pendingGoQueue = pending.pending || [];
+    showNextGoModal();
+    connectSSE();
+  })();
+})();
+</script>
+</body>
+</html>

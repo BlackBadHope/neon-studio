@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neon-studio"
+version = "0.1.0"
+description = "Local fail-closed AI coding studio connecting your Web Gemini Ultra / Gemini 4 Neon session directly to local repositories with CAS edits, rollback, P0 audit ledger, and 3-stage Web Swarm."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "BlackBadHope / Integrity Harness" }
+]
+keywords = ["gemini", "ai-coding", "playwright", "local-first", "security", "audit-log", "swarm"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+  "playwright>=1.45.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.urls]
+Homepage = "https://integrityharness.dev/neon-studio"
+Repository = "https://github.com/BlackBadHope/neon-studio"
+Issues = "https://github.com/BlackBadHope/neon-studio/issues"
+
+[project.scripts]
+neon-studio = "neon_studio.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+neon_studio = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
