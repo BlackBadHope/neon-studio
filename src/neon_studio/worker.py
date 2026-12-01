@@ -66,7 +66,35 @@ GEMINI_APP_URL = "https://gemini.google.com/app"
 VALID_CHAT_URL_RE = re.compile(r"^https://gemini\.google\.com/app/[A-Za-z0-9_-]{6,}")
 SAFE_UPLOAD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 
-# Hardened Chromium launch flags (keep Chromium sandbox intact, strip Playwright-weakened flags)
+# Hardened Chromium launch flags (keep Chromium sandbox intact, prevent ghost-window occlusion throttling)
+_PW_DISABLED_FEATURES: tuple[str, ...] = (
+    "AvoidUnnecessaryBeforeUnloadCheckSync",
+    "DestroyProfileOnBrowserClose",
+    "HttpsUpgrades",
+    "HttpsFirstBalancedModeAutoEnable",
+    "LensOverlay",
+    "MediaRouter",
+    "PaintHolding",
+    "ThirdPartyStoragePartitioning",
+    "AvoidCorsURLLoaderRestartOnRedirect",
+    "TcpPortRandomizationWin",
+    "OptimizationHints",
+    "NetworkTimeServiceQuerying",
+    "AimEnabled",
+    "PreconnectToSearch",
+    "msForceBrowserSignIn",
+    "msEdgeUpdateLaunchServicesPreferredVersion",
+)
+_DROP_FEATURES: tuple[str, ...] = (
+    "HttpsUpgrades",
+    "HttpsFirstBalancedModeAutoEnable",
+    "ThirdPartyStoragePartitioning",
+)
+_PW_DISABLE_FEATURES_ARG = "--disable-features=" + ",".join(_PW_DISABLED_FEATURES)
+_OUR_DISABLE_FEATURES_ARG = "--disable-features=" + ",".join(
+    f for f in _PW_DISABLED_FEATURES if f not in _DROP_FEATURES
+)
+
 _HARDENED_IGNORE_DEFAULT_ARGS: list[str] = [
     "--enable-automation",
     "--no-sandbox",
@@ -79,7 +107,21 @@ _HARDENED_IGNORE_DEFAULT_ARGS: list[str] = [
     "--disable-component-update",
     "--disable-background-networking",
     "--do-not-de-elevate",
+    _PW_DISABLE_FEATURES_ARG,
 ]
+
+_HARDENED_LAUNCH_ARGS: list[str] = [
+    _OUR_DISABLE_FEATURES_ARG,
+    "--window-size=1280,900",
+    "--window-position=80,80",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+]
+
+THINKING_ACTIVE_SELECTORS: str = (
+    "mat-progress-bar, mat-spinner, mat-progress-spinner, [aria-busy='true'], "
+    "button:has-text('Answer now'), button:has-text('Відповісти зараз'), button:has-text('Ответить сейчас')"
+)
 
 DriverFn = Callable[[dict[str, Any], str, str, str, str], Awaitable[str | dict[str, Any]]]
 
@@ -463,7 +505,7 @@ class NeonStudioWorker:
         self._page_modes: dict[str, tuple[int, str, str]] = {}
         self._usage_page: Any = None
         self._started = False
-        self.turn_timeout_s = 180.0
+        self.turn_timeout_s = 300.0
         self.stable_s = 3.0
         self.signin_wait_s = 180.0
 
@@ -505,7 +547,46 @@ class NeonStudioWorker:
         if self._loop_thread and self._loop_thread.is_alive():
             self._loop_thread.join(timeout=5)
 
+    @staticmethod
+    def _profile_locked(profile_dir: Path) -> bool:
+        lock = profile_dir / "lockfile"
+        if not lock.exists():
+            return False
+        try:
+            with lock.open("a"):
+                return False
+        except PermissionError:
+            return True
+        except Exception:
+            return False
+
+    @classmethod
+    def mark_clean_exit(cls, profile_dir: Path, wait_s: float = 8.0) -> bool:
+        """Patch Chromium Default/Preferences exit_type=Normal after shutdown to suppress crash-restore banners."""
+        deadline = time.monotonic() + wait_s
+        while cls._profile_locked(profile_dir) and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if cls._profile_locked(profile_dir):
+            return False
+        pref = profile_dir / "Default" / "Preferences"
+        if not pref.is_file():
+            return False
+        try:
+            data = json.loads(pref.read_text(encoding="utf-8"))
+            prof = data.setdefault("profile", {})
+            if prof.get("exit_type") == "Normal" and prof.get("exited_cleanly") is True:
+                return True
+            prof["exit_type"] = "Normal"
+            prof["exited_cleanly"] = True
+            tmp = pref.with_name(f"Preferences.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            os.replace(tmp, pref)
+            return True
+        except Exception:
+            return False
+
     async def _close_browser_async(self) -> None:
+        was_open = self._browser_ctx is not None or self._playwright is not None
         self._pages.clear()
         self._page_modes.clear()
         self._usage_page = None
@@ -522,6 +603,11 @@ class NeonStudioWorker:
             except Exception:
                 pass
             self._playwright = None
+        if was_open:
+            try:
+                await asyncio.to_thread(self.mark_clean_exit, self.profile_dir)
+            except Exception:
+                pass
 
     async def _shutdown_async(self) -> None:
         if self._signin_watch_task and not self._signin_watch_task.done():
@@ -957,9 +1043,10 @@ class NeonStudioWorker:
         launch_kwargs: dict[str, Any] = {
             "user_data_dir": str(self.profile_dir),
             "headless": False,
+            "viewport": {"width": 1280, "height": 900},
             "chromium_sandbox": True,
             "ignore_default_args": list(_HARDENED_IGNORE_DEFAULT_ARGS),
-            "args": ["--disable-blink-features=AutomationControlled"],
+            "args": list(_HARDENED_LAUNCH_ARGS),
         }
         if executable:
             launch_kwargs["executable_path"] = executable
@@ -1234,10 +1321,26 @@ class NeonStudioWorker:
 
     async def _async_is_thinking_visible(self, page: Any) -> bool:
         try:
-            loc = page.locator("mat-progress-bar, mat-spinner, mat-progress-spinner, [aria-busy='true']").first
-            return await loc.count() > 0 and await loc.is_visible()
+            loc = page.locator(THINKING_ACTIVE_SELECTORS)
+            cnt = await loc.count()
+            for i in range(min(cnt, 4)):
+                if await loc.nth(i).is_visible():
+                    return True
+            return False
         except Exception:
             return False
+
+    async def _async_click_stop_if_visible(self, page: Any) -> bool:
+        for sel in STOP_BUTTON_SELECTORS:
+            try:
+                loc = page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    await loc.click(timeout=2000)
+                    await asyncio.sleep(0.25)
+                    return True
+            except Exception:
+                continue
+        return False
 
     async def _async_trigger_send(self, page: Any) -> None:
         deadline = time.monotonic() + 2.0
@@ -1469,6 +1572,9 @@ class NeonStudioWorker:
 
             await asyncio.sleep(0.55)
 
+        if end_signal == "timeout":
+            await self._async_click_stop_if_visible(page)
+
         body_text = ""
         if saw_new or (saw_activity and cnt > 0):
             body_text, _ = await self._async_extract_last_response_body(page)
@@ -1633,6 +1739,9 @@ class NeonStudioWorker:
         cancelled_go = self.go_broker.cancel_session(session_id)
 
         async def _cancel() -> bool:
+            pg = self._pages.get(session_id)
+            if pg is not None:
+                await self._async_click_stop_if_visible(pg)
             t = self._active_tasks.get(session_id)
             if t and not t.done():
                 t.cancel()
@@ -1737,15 +1846,15 @@ class NeonStudioWorker:
                     cand_url = str(drv_res.get("chat_url") or "")
                     has_real_reply = bool(reply.strip())
 
-                    if VALID_CHAT_URL_RE.match(cand_url):
+                    if has_real_reply and VALID_CHAT_URL_RE.match(cand_url):
                         session["chat_url"] = cand_url
-                        if has_real_reply and not is_swarm:
+                        if not is_swarm:
                             session["bootstrapped_role"] = role
                         with self._lock:
                             s_live = self._sessions.get(session_id)
                             if s_live is not None:
                                 s_live["chat_url"] = cand_url
-                                if has_real_reply and not is_swarm:
+                                if not is_swarm:
                                     s_live["bootstrapped_role"] = role
                                 self._persist_session(s_live)
 
@@ -1754,7 +1863,7 @@ class NeonStudioWorker:
                             empty_retries += 1
                             if round_idx == 1 and not session.get("bootstrapped_role"):
                                 current_prompt = full_bootstrap_prompt
-                            await asyncio.sleep(0.2)
+                            await asyncio.sleep(0.5)
                             continue
                         raise RuntimeError(
                             f"Web Gemini returned an empty response ({drv_res.get('end_signal', 'empty')}). Please retry."

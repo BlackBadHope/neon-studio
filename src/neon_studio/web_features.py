@@ -200,7 +200,7 @@ def build_model_picker_selectors() -> list[str]:
         "bard-mode-switcher button",
     ]
     for hint in MODEL_PICKER_BUTTON_HINTS:
-        sels.append(f"button:has-text('{hint}')")
+        sels.append(f"button[aria-haspopup='menu']:has-text('{hint}')")
     return sels
 
 
@@ -576,6 +576,31 @@ async def _find_visible_model_picker(page: Any) -> Any | None:
     return None
 
 
+async def _click_menu_overlay_by_labels(page: Any, labels: list[str] | tuple[str, ...]) -> str | None:
+    """Click a model/reasoning option strictly inside the open Angular Material overlay menu."""
+    for lbl in labels:
+        loc = page.locator(
+            f".cdk-overlay-pane [role='menuitem']:has-text('{lbl}'), "
+            f".cdk-overlay-pane [role='menuitemradio']:has-text('{lbl}'), "
+            f".cdk-overlay-pane [role='option']:has-text('{lbl}'), "
+            f".mat-mdc-menu-panel button:has-text('{lbl}')"
+        )
+        try:
+            cnt = await loc.count()
+        except Exception:
+            continue
+        for idx in range(min(cnt, 4)):
+            el = loc.nth(idx)
+            try:
+                if await el.is_visible():
+                    await el.click(timeout=2500)
+                    await asyncio.sleep(0.28)
+                    return lbl
+            except Exception:
+                continue
+    return None
+
+
 async def select_model(page: Any, model: str) -> dict[str, Any]:
     """Open the Web Gemini model picker and choose the requested model (no-op if already selected)."""
     key = match_model_key(model)
@@ -598,7 +623,7 @@ async def select_model(page: Any, model: str) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "model": key, "error": str(exc)}
 
-    picked = await _click_visible_by_labels(page, info["labels"])
+    picked = await _click_menu_overlay_by_labels(page, info["labels"])
     try:
         await page.keyboard.press("Escape")
     except Exception:
@@ -631,16 +656,20 @@ async def select_reasoning(page: Any, level: str) -> dict[str, Any]:
             except Exception:
                 pass
 
-    picked = await _click_visible_by_labels(page, info["labels"])
+    picked = await _click_menu_overlay_by_labels(page, info["labels"])
     if not picked:
         # Click into the "Reasoning level" / "Thinking level" submenu header if present
         for hdr in REASONING_MENU_HEADERS:
-            hloc = page.locator(f"button:has-text('{hdr}'), [role='menuitem']:has-text('{hdr}')").first
+            hloc = page.locator(
+                f".cdk-overlay-pane button:has-text('{hdr}'), "
+                f".cdk-overlay-pane [role='menuitem']:has-text('{hdr}'), "
+                f".mat-mdc-menu-panel button:has-text('{hdr}')"
+            ).first
             try:
                 if await hloc.count() > 0 and await hloc.is_visible():
                     await hloc.click(timeout=2500)
                     await asyncio.sleep(0.3)
-                    picked = await _click_visible_by_labels(page, info["labels"])
+                    picked = await _click_menu_overlay_by_labels(page, info["labels"])
                     if picked:
                         break
             except Exception:

@@ -505,3 +505,129 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
     if sh_bin and "system32" not in sh_bin.lower():
         p_sh = subprocess.run([sh_bin, "-n", str(sh_path)], capture_output=True, text=True, timeout=10)
         assert p_sh.returncode == 0, f"install.sh syntax error: {p_sh.stderr}"
+
+
+def test_round1_qa_fixes_anti_occlusion_favicon_xss_and_empty_chat_url_guard(tmp_path: Path) -> None:
+    from neon_studio.web_features import build_model_picker_selectors
+    from neon_studio.worker import (
+        THINKING_ACTIVE_SELECTORS,
+        _HARDENED_IGNORE_DEFAULT_ARGS,
+        _HARDENED_LAUNCH_ARGS,
+    )
+
+    # 1. Anti-occlusion flags, 300s timeout, Answer-now active thinking selector, scoped menu hints, mark_clean_exit
+    assert "--disable-backgrounding-occluded-windows" in _HARDENED_LAUNCH_ARGS
+    assert "--disable-renderer-backgrounding" in _HARDENED_LAUNCH_ARGS
+    assert "--window-size=1280,900" in _HARDENED_LAUNCH_ARGS
+    assert not any("AutomationControlled" in a for a in _HARDENED_LAUNCH_ARGS)
+    assert any(a.startswith("--disable-features=") for a in _HARDENED_IGNORE_DEFAULT_ARGS)
+    assert any(a.startswith("--disable-features=") for a in _HARDENED_LAUNCH_ARGS)
+    assert "Answer now" in THINKING_ACTIVE_SELECTORS
+    assert "Відповісти зараз" in THINKING_ACTIVE_SELECTORS
+
+    picker_sels = build_model_picker_selectors()
+    assert "button:has-text('Gemini')" not in picker_sels
+    assert "button[aria-haspopup='menu']:has-text('Gemini')" in picker_sels
+
+    prof = tmp_path / "prof"
+    (prof / "Default").mkdir(parents=True)
+    (prof / "Default" / "Preferences").write_text(
+        json.dumps({"profile": {"exit_type": "Crashed", "exited_cleanly": False}}), encoding="utf-8"
+    )
+    assert NeonStudioWorker.mark_clean_exit(prof) is True
+    prefs_after = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
+    assert prefs_after["profile"]["exit_type"] == "Normal"
+    assert prefs_after["profile"]["exited_cleanly"] is True
+
+    # 2. Empty step on a valid /app/<id> URL must NOT persist chat_url on session
+    ws = tmp_path / "ws_a&b"
+    ws.mkdir()
+    scripted = [
+        {"response_text": "", "chat_url": "https://gemini.google.com/app/abandoned12345", "end_signal": "timeout"},
+        {"response_text": "", "chat_url": "https://gemini.google.com/app/abandoned12345", "end_signal": "timeout"},
+    ]
+
+    async def empty_valid_url_drv(s: dict, p: str, m: str, r: str, w: str) -> Any:
+        return scripted.pop(0)
+
+    w = NeonStudioWorker(ws, state_dir=tmp_path / "state", driver_fn=empty_valid_url_drv)
+    assert w.turn_timeout_s == 300.0
+    w.start()
+    try:
+        sess = w.create_session(title="Timeout Valid URL")
+        w.start_chat_turn(sess["id"], "Test")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            cur = w.get_session(sess["id"])
+            if cur and cur["status"] == "idle" and len(cur["messages"]) >= 2:
+                break
+            time.sleep(0.03)
+        cur = w.get_session(sess["id"])
+        assert cur is not None
+        assert cur.get("chat_url") is None
+        assert cur.get("bootstrapped_role") is None
+    finally:
+        w.stop()
+
+    # 3. HTML escaping on workspace_root + GET /favicon.ico HTTP 200 + zero browser console errors
+    w_srv = NeonStudioWorker(ws, state_dir=tmp_path / "state2", driver_fn=lambda *_: asyncio.sleep(0))
+    # Simulate tricky characters in workspace_root display rendering
+    w_srv.workspace_root = Path("/tmp/project\"onload=\"alert(1)&<script>bad()</script>")
+    srv = NeonStudioServer(w_srv, host="127.0.0.1", port=0)
+    srv.start(background=True)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5)
+        conn.request("GET", "/")
+        r_idx = conn.getresponse()
+        idx_html = r_idx.read().decode("utf-8")
+        conn.close()
+        assert r_idx.status == 200
+        assert "<script>bad()</script>" not in idx_html
+        assert "&lt;script&gt;bad()&lt;/script&gt;" in idx_html
+        assert "&quot;onload=&quot;" in idx_html
+        assert 'rel="icon"' in idx_html
+
+        conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5)
+        conn.request("GET", "/favicon.ico")
+        r_fav = conn.getresponse()
+        fav_body = r_fav.read()
+        conn.close()
+        assert r_fav.status == 200
+        assert b"<svg" in fav_body
+
+        # Real headless browser zero-console-error check
+        exe = detect_browser_executable()
+        from playwright.sync_api import sync_playwright
+
+        launch_kw: dict[str, Any] = {"headless": True}
+        if exe:
+            launch_kw["executable_path"] = exe
+        try:
+            with sync_playwright() as pw:
+                br = pw.chromium.launch(**launch_kw)
+                try:
+                    pg = br.new_page()
+                    console_errors: list[str] = []
+                    page_errors: list[str] = []
+                    pg.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                    pg.on("pageerror", lambda err: page_errors.append(str(err)))
+                    pg.goto(f"http://127.0.0.1:{srv.port}/", wait_until="load", timeout=10000)
+                    pg.wait_for_function(
+                        "() => document.getElementById('sse-status') && document.getElementById('sse-status').textContent === 'SSE: connected'",
+                        timeout=5000,
+                    )
+                    pg.wait_for_timeout(400)
+                    assert console_errors == [], f"Browser console errors: {console_errors}"
+                    assert page_errors == [], f"Browser page errors: {page_errors}"
+                finally:
+                    br.close()
+        except Exception as exc:
+            if "Executable doesn't exist" not in str(exc):
+                raise
+    finally:
+        srv.shutdown()
+
+    # 4. install.ps1 trailing-backslash escaping present
+    ps1_txt = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert "EndsWith('\\')" in ps1_txt
+

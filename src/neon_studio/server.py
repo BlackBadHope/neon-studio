@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
 import queue
 import secrets
@@ -29,6 +30,12 @@ STRICT_CSP = (
 )
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+FAVICON_SVG = (
+    b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>"
+    b"<rect width='32' height='32' rx='6' fill='#090b0f'/>"
+    b"<text x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='bold' font-size='18' fill='#10b981'>N</text>"
+    b"</svg>"
+)
 
 
 class NeonStudioServer:
@@ -71,11 +78,14 @@ class NeonStudioServer:
 
     def _render_index_html(self) -> bytes:
         raw = STATIC_INDEX.read_text(encoding="utf-8")
+        safe_ws = html.escape(str(self.worker.workspace_root).replace("\\", "/"), quote=True)
+        safe_role = html.escape(str(self.worker.default_role), quote=True)
+        safe_ver = html.escape(str(__version__), quote=True)
         rendered = (
             raw.replace("__NEON_CSRF_TOKEN__", self.csrf_token)
-            .replace("__NEON_WORKSPACE_ROOT__", str(self.worker.workspace_root).replace("\\", "/"))
-            .replace("__NEON_DEFAULT_ROLE__", self.worker.default_role)
-            .replace("__NEON_VERSION__", __version__)
+            .replace("__NEON_WORKSPACE_ROOT__", safe_ws)
+            .replace("__NEON_DEFAULT_ROLE__", safe_role)
+            .replace("__NEON_VERSION__", safe_ver)
         )
         return rendered.encode("utf-8")
 
@@ -155,6 +165,15 @@ class NeonStudioServer:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                    return
+
+                if path == "/favicon.ico":
+                    self.send_response(HTTPStatus.OK)
+                    self._send_security_headers()
+                    self.send_header("Content-Type", "image/svg+xml")
+                    self.send_header("Content-Length", str(len(FAVICON_SVG)))
+                    self.end_headers()
+                    self.wfile.write(FAVICON_SVG)
                     return
 
                 if path == "/api/health":

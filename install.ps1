@@ -161,7 +161,8 @@ if (`$open) {
 `$pyw = "$venvPyw"
 if (-not (Test-Path -LiteralPath `$pyw)) { `$pyw = "$venvPy" }
 `$workDir = [Environment]::GetFolderPath('UserProfile')
-Start-Process -FilePath `$pyw -ArgumentList "-m neon_studio --root `"`$workDir`" --port `$port" -WorkingDirectory `$workDir -WindowStyle Hidden | Out-Null
+`$safeWorkDir = if (`$workDir.EndsWith('\')) { "`$workDir\" } else { `$workDir }
+Start-Process -FilePath `$pyw -ArgumentList "-m neon_studio --root `"`$safeWorkDir`" --port `$port" -WorkingDirectory `$workDir -WindowStyle Hidden | Out-Null
 "@ | Set-Content -LiteralPath $launcherPs1 -Encoding UTF8
 
 # Create Desktop shortcut "Neon Studio.lnk"
@@ -189,12 +190,13 @@ try {
 if (-not $skipLaunch) {
     $launchExe = if (Test-Path -LiteralPath $venvPyw) { $venvPyw } else { $venvPy }
     $workRoot = (Get-Location).Path
+    $safeWorkRoot = if ($workRoot.EndsWith('\')) { "$workRoot\" } else { $workRoot }
     if (Test-LoopbackPort 18955) {
         Write-Step "Starting Neon Studio for $workRoot..."
-        Start-Process -FilePath $launchExe -ArgumentList "-m neon_studio --root `"$workRoot`"" -WorkingDirectory $workRoot -WindowStyle Hidden | Out-Null
+        Start-Process -FilePath $launchExe -ArgumentList "-m neon_studio --root `"$safeWorkRoot`"" -WorkingDirectory $workRoot -WindowStyle Hidden | Out-Null
     } else {
         Write-Step "Starting Neon Studio on http://127.0.0.1:18955 for $workRoot..."
-        Start-Process -FilePath $launchExe -ArgumentList "-m neon_studio --root `"$workRoot`" --port 18955" -WorkingDirectory $workRoot -WindowStyle Hidden | Out-Null
+        Start-Process -FilePath $launchExe -ArgumentList "-m neon_studio --root `"$safeWorkRoot`" --port 18955" -WorkingDirectory $workRoot -WindowStyle Hidden | Out-Null
     }
     Write-Host ""
     Write-Host "Neon Studio v0.2.0 is ready! Your browser will open automatically." -ForegroundColor Green
