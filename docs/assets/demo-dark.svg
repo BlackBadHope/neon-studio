@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" role="img" aria-labelledby="title desc">
+  <title id="title">Neon Studio Verified CLI Doctor &amp; Killswitch Output</title>
+  <desc id="desc">Terminal window showing live output of neon-studio doctor and neon-studio killswitch status on Python 3.12.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090D13"/>
+      <stop offset="55%" stop-color="#0D1726"/>
+      <stop offset="100%" stop-color="#1A102B"/>
+    </linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.05" fill="#1E293B" opacity="0.65"/>
+    </pattern>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="378" rx="18" fill="url(#bg)" stroke="#263042" stroke-width="1.2"/>
+  <rect x="2" y="2" width="1276" height="376" rx="17" fill="url(#dots)"/>
+
+  <rect x="34" y="26" width="1212" height="328" rx="12" fill="#0B0E14" stroke="#353E56" stroke-width="1.2"/>
+  <path d="M 34 38 A 12 12 0 0 1 46 26 L 1234 26 A 12 12 0 0 1 1246 38 L 1246 66 L 34 66 Z" fill="#141826"/>
+  <line x1="34" y1="66" x2="1246" y2="66" stroke="#263042" stroke-width="1"/>
+
+  <circle cx="58" cy="46" r="5.5" fill="#EF4444"/>
+  <circle cx="78" cy="46" r="5.5" fill="#F0B429"/>
+  <circle cx="98" cy="46" r="5.5" fill="#2DD4A8"/>
+
+  <text x="640" y="50" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">neon-studio — local loopback harness diagnostics (127.0.0.1:18955)</text>
+
+  <text x="58" y="114" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#A78BFA" font-weight="700">$ </tspan><tspan fill="#E6EDF5">neon-studio doctor</tspan></text><text x="58" y="137" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#06B6D4" font-weight="700">  </tspan><tspan fill="#06B6D4">Neon Studio Doctor v0.3.0</tspan></text><text x="58" y="160" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#8B97A8" font-weight="700">  </tspan><tspan fill="#2DD4A8">  Python &gt;=3.10 : PASS (3.12.10)</tspan></text><text x="58" y="183" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#8B97A8" font-weight="700">  </tspan><tspan fill="#E6EDF5">  Gemini API   : ready (SDK=google-genai / urllib REST) · Gemini CLI: optional</tspan></text><text x="58" y="206" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#8B97A8" font-weight="700">  </tspan><tspan fill="#2DD4A8">  Playwright   : PASS · Ghost Mode: supported (Windows / Linux / macOS)</tspan></text><text x="58" y="229" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#8B97A8" font-weight="700">  </tspan><tspan fill="#2DD4A8">  Sandbox      : PASS (win32) · Killswitch: OPEN (halted=False)</tspan></text><text x="58" y="252" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#8B97A8" font-weight="700">  </tspan><tspan fill="#2DD4A8">  Evidence Gate: 0 cached records · P0 Ledger: PASS (0 events)</tspan></text><text x="58" y="275" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#8B97A8" font-weight="700">  </tspan><tspan fill="#8B97A8">  Cloud Witness: disabled (Pro/Team opt-in, zero telemetry by default)</tspan></text><text x="58" y="312" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#A78BFA" font-weight="700">$ </tspan><tspan fill="#E6EDF5">neon-studio killswitch status</tspan></text><text x="58" y="335" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5"><tspan fill="#2DD4A8" font-weight="700">  </tspan><tspan fill="#2DD4A8">Killswitch [status]: posture=OPEN halted=False</tspan></text>
+</svg>

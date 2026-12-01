@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="102" height="22" viewBox="0 0 102 22" role="img" aria-labelledby="title desc">
+  <title id="title">license: MIT</title>
+  <desc id="desc">Status badge showing license is MIT.</desc>
+  <clipPath id="r"><rect width="102" height="22" rx="5" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="63" height="22" fill="#1E293B"/>
+    <rect x="63" width="39" height="22" fill="#2DD4A8"/>
+  </g>
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">
+    <text x="31.5" y="15" fill="#E2E8F0">license</text>
+    <text x="82.5" y="15" fill="#0B0F17">MIT</text>
+  </g>
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="122" height="22" viewBox="0 0 122 22" role="img" aria-labelledby="title desc">
+  <title id="title">version: v0.3.0</title>
+  <desc id="desc">Status badge showing version is v0.3.0.</desc>
+  <clipPath id="r"><rect width="122" height="22" rx="5" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="63" height="22" fill="#1E293B"/>
+    <rect x="63" width="59" height="22" fill="#A78BFA"/>
+  </g>
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">
+    <text x="31.5" y="15" fill="#E2E8F0">version</text>
+    <text x="92.5" y="15" fill="#0B0F17">v0.3.0</text>
+  </g>
+</svg>
