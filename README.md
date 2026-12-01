@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero.jpg" alt="Neon Studio" width="100%">
+  <img src="docs/assets/hero.png" alt="Neon Studio" width="100%">
 </p>
 
 <h1 align="center">Neon Studio</h1>
