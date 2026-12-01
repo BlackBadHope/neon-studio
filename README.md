@@ -1,9 +1,9 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
-    <img src="docs/assets/banner-light.svg" alt="Neon Studio v0.3.0 — Unified Fail-Closed Local Gemini Harness Pack" width="100%">
-  </picture>
+  <img src="docs/assets/hero.jpg" alt="Neon Studio" width="100%">
 </p>
+
+<h1 align="center">Neon Studio</h1>
+<p align="center"><b>Fail-closed local Gemini coding harness — atomic CAS patches, GO-gates, secret scrubber &amp; 3-stage cross-review.</b></p>
 
 <p align="center">
   <a href="https://github.com/BlackBadHope/neon-studio/actions/workflows/ci.yml"><img src="https://github.com/BlackBadHope/neon-studio/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
