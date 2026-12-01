@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neon-studio"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local fail-closed AI coding studio connecting your Web Gemini Ultra / Gemini 4 Neon session directly to local repositories with CAS edits, rollback, P0 audit ledger, and 3-stage Web Swarm."
 readme = "README.md"
 license = { text = "MIT" }

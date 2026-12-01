@@ -180,3 +180,73 @@ def test_ro_worker_blocks_rollback_and_shell_escapes(tmp_path: Path) -> None:
     worker = NeonStudioWorker(ws, state_dir=tmp_path / "state", default_role="auditor")
     with pytest.raises(RolePermissionError):
         worker.rollback_backup("bak-0123456789ab")
+
+
+def test_v011_fenced_block_reconstruction_and_multilocale_selectors() -> None:
+    from neon_studio.protocol import extract_protocol_messages
+    from neon_studio.web_features import (
+        DEEP_RESEARCH_CONFIRM_LABELS,
+        REASONING_MENU_HEADERS,
+        REASONING_OPTIONS,
+        reconstruct_fenced_blocks,
+    )
+
+    raw_inner_text = "I checked the repository and prepared a tool call."
+    code_blocks = [
+        {"lang": "gemini-tool-call", "code": '{"id":"c1","tool":"read_file","args":{"path":"README.md"}}'},
+        {"lang": "gemini-final", "code": '{"role":"executor","status":"completed","summary":"Done","verdict":"PASS"}'},
+    ]
+    rebuilt = reconstruct_fenced_blocks(raw_inner_text, code_blocks)
+    parsed = extract_protocol_messages(rebuilt)
+    assert len(parsed["tool_calls"]) == 1
+    assert parsed["tool_calls"][0]["tool"] == "read_file"
+    assert len(parsed["finals"]) == 1
+    assert parsed["finals"][0]["verdict"] == "PASS"
+
+    assert "Start research" in DEEP_RESEARCH_CONFIRM_LABELS
+    assert "Thinking level" in REASONING_MENU_HEADERS
+    assert "More thinking" in REASONING_OPTIONS["high"]["labels"]
+    assert "Less thinking" in REASONING_OPTIONS["low"]["labels"]
+
+
+def test_v011_browser_login_endpoint_requires_csrf(tmp_path: Path) -> None:
+    import urllib.error
+    import urllib.request
+    from neon_studio.server import NeonStudioServer
+
+    ws = tmp_path / "repo"
+    ws.mkdir()
+
+    async def noop_driver(s, p, m, r, w):
+        return "ok"
+
+    worker = NeonStudioWorker(ws, state_dir=tmp_path / "state", driver_fn=noop_driver)
+    srv = NeonStudioServer(worker, host="127.0.0.1", port=0)
+    srv.start(background=True)
+    try:
+        base = f"http://127.0.0.1:{srv.port}"
+        # Without CSRF -> 403
+        req_no_csrf = urllib.request.Request(f"{base}/api/browser/login", data=b"{}", method="POST")
+        try:
+            urllib.request.urlopen(req_no_csrf, timeout=5)
+            assert False, "expected 403 without CSRF"
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+
+        # With CSRF -> 200
+        req_ok = urllib.request.Request(
+            f"{base}/api/browser/login",
+            data=b"{}",
+            method="POST",
+            headers={
+                "X-Neon-CSRF": srv.csrf_token,
+                "Origin": base,
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req_ok, timeout=5) as resp:
+            assert resp.status == 200
+            body = resp.read().decode("utf-8")
+            assert '"ok": true' in body
+    finally:
+        srv.shutdown()

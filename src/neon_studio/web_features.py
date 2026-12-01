@@ -12,19 +12,19 @@ from neon_studio.policy import utc_now
 MODEL_OPTIONS: dict[str, dict[str, Any]] = {
     "auto": {
         "display": "Auto",
-        "labels": ["Auto", "Авто", "Автоматично", "Автоматически"],
+        "labels": ["Auto", "Авто", "Автоматично", "Автоматически", "Підлаштовується"],
     },
     "gemini-4-neon": {
         "display": "Gemini 4 Neon",
-        "labels": ["Gemini 4 Neon", "4 Neon", "Neon"],
+        "labels": ["Gemini 4 Neon", "4 Neon", "Deep analysis", "Поглиблений аналіз", "Neon"],
     },
     "gemini-4-carbon": {
         "display": "Gemini 4 Carbon",
-        "labels": ["Gemini 4 Carbon", "4 Carbon", "Carbon"],
+        "labels": ["Gemini 4 Carbon", "4 Carbon", "Code and complex", "Код і складні задачі", "Carbon"],
     },
     "gemini-4-hydrogen": {
         "display": "Gemini 4 Hydrogen",
-        "labels": ["Gemini 4 Hydrogen", "4 Hydrogen", "Hydrogen"],
+        "labels": ["Gemini 4 Hydrogen", "4 Hydrogen", "Everyday", "Допомога зі щоденними", "Hydrogen"],
     },
 }
 
@@ -38,10 +38,49 @@ MODEL_PICKER_BUTTON_HINTS: tuple[str, ...] = (
 )
 
 REASONING_OPTIONS: dict[str, dict[str, Any]] = {
-    "low": {"display": "Low", "labels": ["Low", "Низкий", "Низький"]},
-    "medium": {"display": "Medium", "labels": ["Medium", "Средний", "Середній"]},
-    "high": {"display": "High", "labels": ["High", "Высокий", "Високий"]},
+    "low": {
+        "display": "Low",
+        "labels": ["Less thinking", "Low", "Менше міркування", "Швидко й ефективно", "Меньше рассуждений", "Низкий", "Низький"],
+    },
+    "medium": {
+        "display": "Medium",
+        "labels": ["Moderate thinking", "Medium", "Помірне міркування", "Збалансовано", "Умеренное рассуждение", "Средний", "Середній"],
+    },
+    "high": {
+        "display": "High",
+        "labels": ["More thinking", "High", "Більше міркування", "Дуже ретельно", "Больше рассуждений", "Высокий", "Високий"],
+    },
 }
+
+REASONING_MENU_HEADERS: tuple[str, ...] = (
+    "Reasoning level",
+    "Thinking level",
+    "Рівень міркування",
+    "Уровень рассуждения",
+)
+
+DEEP_RESEARCH_CONFIRM_LABELS: tuple[str, ...] = (
+    "Start research",
+    "Почати дослідження",
+    "Розпочати дослідження",
+    "Начать исследование",
+    "Розпочати",
+)
+
+DEEP_RESEARCH_PROGRESS_MARKERS: tuple[str, ...] = (
+    "researching websites",
+    "searching websites",
+    "analyzing results",
+    "дослідження триває",
+    "переглядаю сайти",
+    "аналізую результати",
+    "исследование продолжается",
+    "просматриваю сайты",
+)
+
+CAPTCHA_IFRAME_SELECTOR = "iframe[src*='recaptcha'], iframe[src*='captcha'], iframe[title*='challenge' i]"
+RESPONSE_SELECTOR = "model-response"
+RESPONSE_BODY_SELECTOR = "model-response-content"
 
 VALID_WEB_TOOLS: tuple[str, ...] = (
     "none",
@@ -254,90 +293,251 @@ async def detect_signin_required(page: Any) -> bool:
     return False
 
 
-async def select_model(page: Any, model: str) -> dict[str, Any]:
-    """Open the Web Gemini model picker and choose the requested model."""
-    key = match_model_key(model)
-    info = MODEL_OPTIONS[key]
-    picker_opened = False
+def reconstruct_fenced_blocks(txt: str, code_blocks: list[dict[str, Any]]) -> str:
+    """Re-append fenced protocol/JSON blocks stripped by Web Gemini's <code-block> innerText rendering."""
+    if not code_blocks:
+        return txt
+    reconstructed: list[str] = []
+    for blk in code_blocks:
+        lang = str(blk.get("lang") or "").strip().lower()
+        code = str(blk.get("code") or "").strip()
+        if not code:
+            continue
+        if lang in ("gemini-tool-call", "gemini-final", "gemini-tool-result"):
+            reconstructed.append(f"````{lang}\n{code}\n````")
+        elif code.startswith(("{", "[")) and code not in txt:
+            reconstructed.append(f"````json\n{code}\n````")
+    if not reconstructed:
+        return txt
+    return txt + "\n\n" + "\n\n".join(reconstructed)
+
+
+async def _click_visible_by_labels(page: Any, labels: list[str] | tuple[str, ...]) -> str | None:
+    for lbl in labels:
+        loc = page.locator(
+            f"[role='menuitem']:has-text('{lbl}'), "
+            f"[role='menuitemcheckbox']:has-text('{lbl}'), "
+            f"[role='menuitemradio']:has-text('{lbl}'), "
+            f"[role='option']:has-text('{lbl}'), "
+            f"button:has-text('{lbl}')"
+        )
+        try:
+            cnt = await loc.count()
+        except Exception:
+            continue
+        for idx in range(min(cnt, 6)):
+            el = loc.nth(idx)
+            try:
+                if await el.is_visible():
+                    await el.click(timeout=2500)
+                    await asyncio.sleep(0.32)
+                    return lbl
+            except Exception:
+                continue
+    return None
+
+
+async def _open_composer_plus_menu(page: Any) -> bool:
+    selectors = (
+        "button[aria-label*='Tools' i]",
+        "button[aria-label*='Upload' i]",
+        "button[aria-label*='Add files' i]",
+        "button[aria-label*='Add' i]",
+        "button[aria-label*='Інструмент' i]",
+        "button[aria-label*='Відкрити меню завантаження' i]",
+        "button[aria-label*='Додати' i]",
+        "button[aria-label*='Добавить' i]",
+        "uploader button.upload-card-button",
+        "button.upload-card-button",
+        ".input-area-container button[aria-haspopup='menu']",
+        "rich-textarea ~ * button[aria-haspopup='menu']",
+    )
+    for sel in selectors:
+        loc = page.locator(sel)
+        try:
+            cnt = await loc.count()
+        except Exception:
+            continue
+        for i in range(min(cnt, 4)):
+            el = loc.nth(i)
+            try:
+                if await el.is_visible():
+                    await el.click(timeout=2500)
+                    await asyncio.sleep(0.4)
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+async def _find_visible_model_picker(page: Any) -> Any | None:
     for sel in build_model_picker_selectors():
         try:
             loc = page.locator(sel).first
             if await loc.count() > 0 and await loc.is_visible():
-                await loc.click(timeout=3000)
-                picker_opened = True
-                break
+                return loc
         except Exception:
             continue
-    if not picker_opened:
+    return None
+
+
+async def select_model(page: Any, model: str) -> dict[str, Any]:
+    """Open the Web Gemini model picker and choose the requested model (no-op if already selected)."""
+    key = match_model_key(model)
+    info = MODEL_OPTIONS[key]
+    picker = await _find_visible_model_picker(page)
+    if picker is None:
         return {"ok": False, "model": key, "error": "Model picker button not found"}
 
-    await asyncio.sleep(0.35)
-    for label in info["labels"]:
-        for sel in (
-            f"[role='menuitem']:has-text('{label}')",
-            f"[role='option']:has-text('{label}')",
-            f"button:has-text('{label}')",
-        ):
-            try:
-                opt = page.locator(sel).first
-                if await opt.count() > 0 and await opt.is_visible():
-                    await opt.click(timeout=3000)
-                    return {"ok": True, "model": key, "display": info["display"]}
-            except Exception:
-                continue
+    try:
+        cur_txt = (await picker.inner_text(timeout=2000) or "").strip().lower()
+    except Exception:
+        cur_txt = ""
+    short_tag = key.replace("gemini-4-", "").strip()
+    if short_tag and short_tag != "auto" and short_tag in cur_txt:
+        return {"ok": True, "model": key, "display": info["display"], "already_selected": True}
+
+    try:
+        await picker.click(timeout=3000)
+        await asyncio.sleep(0.35)
+    except Exception as exc:
+        return {"ok": False, "model": key, "error": str(exc)}
+
+    picked = await _click_visible_by_labels(page, info["labels"])
+    try:
+        await page.keyboard.press("Escape")
+    except Exception:
+        pass
+    if picked:
+        return {"ok": True, "model": key, "display": info["display"], "matched_label": picked}
     return {"ok": False, "model": key, "error": f"Model option {info['display']!r} not found in menu"}
 
 
 async def select_reasoning(page: Any, level: str) -> dict[str, Any]:
-    """Select reasoning effort level (Low / Medium / High) if exposed in the Web Gemini UI."""
+    """Open the model/thinking menu and select reasoning effort level (Low / Medium / High)."""
     key = match_reasoning_key(level)
     info = REASONING_OPTIONS[key]
-    for label in info["labels"]:
-        for sel in (
-            f"button:has-text('{label}')",
-            f"[role='menuitem']:has-text('{label}')",
-            f"[role='radio']:has-text('{label}')",
-        ):
+
+    # Open picker menu if not already open
+    menu_open = page.locator("[role='menu'], .mat-mdc-menu-panel, .cdk-overlay-pane").first
+    need_open = True
+    try:
+        if await menu_open.count() > 0 and await menu_open.is_visible():
+            need_open = False
+    except Exception:
+        need_open = True
+
+    if need_open:
+        picker = await _find_visible_model_picker(page)
+        if picker is not None:
             try:
-                loc = page.locator(sel).first
-                if await loc.count() > 0 and await loc.is_visible():
-                    await loc.click(timeout=2500)
-                    return {"ok": True, "reasoning": key}
+                await picker.click(timeout=3000)
+                await asyncio.sleep(0.35)
+            except Exception:
+                pass
+
+    picked = await _click_visible_by_labels(page, info["labels"])
+    if not picked:
+        # Click into the "Reasoning level" / "Thinking level" submenu header if present
+        for hdr in REASONING_MENU_HEADERS:
+            hloc = page.locator(f"button:has-text('{hdr}'), [role='menuitem']:has-text('{hdr}')").first
+            try:
+                if await hloc.count() > 0 and await hloc.is_visible():
+                    await hloc.click(timeout=2500)
+                    await asyncio.sleep(0.3)
+                    picked = await _click_visible_by_labels(page, info["labels"])
+                    if picked:
+                        break
             except Exception:
                 continue
+
+    try:
+        await page.keyboard.press("Escape")
+    except Exception:
+        pass
+    if picked:
+        return {"ok": True, "reasoning": key, "matched_label": picked}
     return {"ok": False, "reasoning": key, "error": "Reasoning selector not visible"}
 
 
 async def toggle_web_tool(page: Any, tool_key: str) -> dict[str, Any]:
-    """Toggle a native Web Gemini tool (e.g. deep_research, google_search)."""
-    if tool_key == "none" or tool_key not in WEB_TOOL_LABELS:
+    """Activate a native Web Gemini tool (direct chip OR '+' Tools menu + More tools submenu)."""
+    clean_tool = (tool_key or "none").strip().lower()
+    if clean_tool == "none" or clean_tool not in WEB_TOOL_LABELS:
         return {"ok": True, "tool": "none"}
-    meta = WEB_TOOL_LABELS[tool_key]
-    if meta.get("submenu"):
-        for sub_lbl in SUBMENU_LABELS:
-            try:
-                loc = page.locator(f"button:has-text('{sub_lbl}')").first
-                if await loc.count() > 0 and await loc.is_visible():
-                    await loc.click(timeout=2500)
-                    await asyncio.sleep(0.25)
-                    break
-            except Exception:
-                continue
+    meta = WEB_TOOL_LABELS[clean_tool]
 
-    for label in meta["labels"]:
-        for sel in (
-            f"button:has-text('{label}')",
-            f"[role='menuitem']:has-text('{label}')",
-            f"span:has-text('{label}')",
-        ):
+    applied = await _click_visible_by_labels(page, meta["labels"])
+    if not applied and await _open_composer_plus_menu(page):
+        if meta.get("submenu"):
+            for sub_lbl in SUBMENU_LABELS:
+                sloc = page.locator(f"[role='menuitem']:has-text('{sub_lbl}'), button:has-text('{sub_lbl}')").first
+                try:
+                    if await sloc.count() > 0 and await sloc.is_visible():
+                        try:
+                            await sloc.hover(timeout=2000)
+                            await asyncio.sleep(0.35)
+                        except Exception:
+                            pass
+                        applied = await _click_visible_by_labels(page, meta["labels"])
+                        if not applied:
+                            await sloc.click(timeout=2500)
+                            await asyncio.sleep(0.4)
+                            applied = await _click_visible_by_labels(page, meta["labels"])
+                        if applied:
+                            break
+                except Exception:
+                    continue
+        else:
+            applied = await _click_visible_by_labels(page, meta["labels"])
+
+    try:
+        await page.keyboard.press("Escape")
+    except Exception:
+        pass
+    if applied:
+        return {"ok": True, "tool": clean_tool, "display": meta["display"], "matched_label": applied}
+    return {"ok": False, "tool": clean_tool, "error": f"Web tool {clean_tool!r} not found"}
+
+
+async def async_maybe_confirm_deep_research(page: Any) -> bool:
+    """In Deep Research mode, Web Gemini presents a plan with a 'Start research' button; click it once."""
+    for lbl in DEEP_RESEARCH_CONFIRM_LABELS:
+        loc = page.locator(f"button:has-text('{lbl}')")
+        try:
+            cnt = await loc.count()
+        except Exception:
+            continue
+        for i in range(min(cnt, 3)):
+            el = loc.nth(i)
             try:
-                loc = page.locator(sel).first
-                if await loc.count() > 0 and await loc.is_visible():
-                    await loc.click(timeout=2500)
-                    return {"ok": True, "tool": tool_key, "display": meta["display"]}
+                if await el.is_visible() and await el.is_enabled():
+                    await el.click(timeout=3000)
+                    await asyncio.sleep(0.8)
+                    return True
             except Exception:
                 continue
-    return {"ok": False, "tool": tool_key, "error": f"Web tool {tool_key!r} not found"}
+    return False
+
+
+async def async_extract_immersive_panel(page: Any, *, max_chars: int = 48000) -> str:
+    """Extract text from an open Deep Research or Canvas immersive side-panel."""
+    for sel in (
+        "deep-research-immersive-panel",
+        "immersive-panel",
+        "code-immersive-panel",
+        "[data-test-id='immersive-panel']",
+        ".immersive-editor",
+    ):
+        try:
+            loc = page.locator(sel).first
+            if await loc.count() > 0 and await loc.is_visible():
+                txt = (await loc.inner_text(timeout=3000) or "").strip()
+                if len(txt) > 80:
+                    return txt[:max_chars]
+        except Exception:
+            continue
+    return ""
 
 
 async def async_fetch_gemini_usage(ctx: Any, existing_page: Any = None) -> tuple[dict[str, Any], Any]:

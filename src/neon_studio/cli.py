@@ -131,11 +131,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         default_role=role,
     )
     server = NeonStudioServer(worker, host="127.0.0.1", port=args.port)
-    print(f"Neon Studio v{__version__} listening on http://127.0.0.1:{args.port} (root={workspace_root}, role={role})")
+    server.start(background=True)
+    bound_port = server.port
+    url = f"http://127.0.0.1:{bound_port}"
+    print(f"Neon Studio v{__version__} listening on {url} (root={workspace_root}, role={role})")
     if not args.no_open:
-        _open_studio_ui(f"http://127.0.0.1:{args.port}")
+        _open_studio_ui(url)
     try:
-        server.start(background=False)
+        while server._thread is not None and server._thread.is_alive():
+            server._thread.join(timeout=0.5)
     except KeyboardInterrupt:
         print("\nShutting down Neon Studio...")
         server.shutdown()

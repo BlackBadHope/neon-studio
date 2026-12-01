@@ -323,6 +323,10 @@ class NeonStudioServer:
                         self._send_json({"ok": True, "usage": outer.worker.refresh_usage()})
                         return
 
+                    if path == "/api/browser/login":
+                        self._send_json(outer.worker.open_login_browser())
+                        return
+
                     self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
                 except KeyError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.NOT_FOUND)

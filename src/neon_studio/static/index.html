@@ -199,6 +199,7 @@
           <option value="medium">Reasoning: Medium</option>
           <option value="low">Reasoning: Low</option>
         </select>
+        <button id="btn-login-browser" class="blue" title="Open isolated Neon Studio Chromium window to sign in to Google Gemini">Sign in to Gemini</button>
         <button id="btn-revoke-go" class="danger" title="Instantly revoke all scoped GO grants for this session">Revoke GO</button>
         <button id="btn-cancel-turn" title="Cancel active turn">Stop</button>
       </div>
@@ -453,8 +454,8 @@
           showNextGoModal();
         } else if (evt.type === "usage_updated") {
           renderUsage(evt.usage);
-        } else if (evt.type === "tool_call" || evt.type === "tool_result" || evt.type === "swarm_stage" || evt.type === "swarm_completed") {
-          appendChatNode("event", evt.type, JSON.stringify(evt));
+        } else if (evt.type === "signin_required" || evt.type === "deep_research_running" || evt.type === "model_selected" || evt.type === "tool_call" || evt.type === "tool_result" || evt.type === "swarm_stage" || evt.type === "swarm_completed") {
+          appendChatNode("event", evt.type, evt.message || JSON.stringify(evt));
         } else if (evt.type === "turn_completed" || evt.type === "turn_error" || evt.type === "session_created" || evt.type === "session_updated") {
           loadSessions();
         }
@@ -498,6 +499,11 @@
   $("btn-cancel-turn").onclick = async () => {
     if (!activeSessionId) return;
     await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/cancel`, { method: "POST", body: "{}" });
+  };
+
+  $("btn-login-browser").onclick = async () => {
+    const r = await api("/api/browser/login", { method: "POST", body: "{}" });
+    appendChatNode("event", "browser_login", r.message || (r.ok ? "Opened isolated Gemini Chromium window." : (r.error || "Failed to open browser")));
   };
 
   $("btn-revoke-go").onclick = async () => {

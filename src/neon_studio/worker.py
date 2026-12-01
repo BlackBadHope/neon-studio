@@ -33,17 +33,41 @@ from neon_studio.protocol import extract_protocol_messages, format_tool_results_
 from neon_studio.tokenhealth import TokenHealthTracker
 from neon_studio.tools_engine import GoApprovalBroker, ToolsEngine
 from neon_studio.web_features import (
+    CAPTCHA_IFRAME_SELECTOR,
+    DEEP_RESEARCH_PROGRESS_MARKERS,
     PROMPT_INPUT_SELECTORS,
+    RESPONSE_BODY_SELECTOR,
+    RESPONSE_SELECTOR,
     SEND_BUTTON_SELECTORS,
     STOP_BUTTON_SELECTORS,
+    async_extract_immersive_panel,
     async_fetch_gemini_usage,
+    async_maybe_confirm_deep_research,
     detect_signin_required,
     match_model_key,
     match_reasoning_key,
+    reconstruct_fenced_blocks,
     select_model,
     select_reasoning,
     toggle_web_tool,
 )
+
+GEMINI_APP_URL = "https://gemini.google.com/app"
+
+# Hardened Chromium launch flags (keep Chromium sandbox intact, strip Playwright-weakened flags)
+_HARDENED_IGNORE_DEFAULT_ARGS: list[str] = [
+    "--enable-automation",
+    "--no-sandbox",
+    "--disable-gpu-sandbox",
+    "--disable-seccomp-filter-sandbox",
+    "--disable-popup-blocking",
+    "--enable-unsafe-swiftshader",
+    "--unsafely-disable-devtools-self-xss-warnings",
+    "--disable-ipc-flooding-protection",
+    "--disable-component-update",
+    "--disable-background-networking",
+    "--do-not-de-elevate",
+]
 
 DriverFn = Callable[[dict[str, Any], str, str, str, str], Awaitable[str]]
 
@@ -205,11 +229,15 @@ class NeonStudioWorker:
         self._loop = asyncio.new_event_loop()
         self._loop_thread: threading.Thread | None = None
         self._semaphore: asyncio.Semaphore | None = None
+        self._send_input_lock: asyncio.Lock | None = None
         self._playwright: Any = None
         self._browser_ctx: Any = None
         self._pages: dict[str, Any] = {}
         self._usage_page: Any = None
         self._started = False
+        self.turn_timeout_s = 180.0
+        self.stable_s = 3.0
+        self.signin_wait_s = 180.0
 
         self._load_sessions_from_disk()
 
@@ -230,6 +258,7 @@ class NeonStudioWorker:
 
     async def _init_async(self) -> None:
         self._semaphore = asyncio.Semaphore(self.max_parallel)
+        self._send_input_lock = asyncio.Lock()
 
     def stop(self) -> None:
         if not self._started:
@@ -392,6 +421,32 @@ class NeonStudioWorker:
 
     # ----------------------------------------------------------------------- Playwright Browser Driver
 
+    def open_login_browser(self) -> dict[str, Any]:
+        """Launch or bring to front the isolated Chromium profile at gemini.google.com/app for manual sign-in."""
+        if self.driver_fn is not None:
+            return {"ok": True, "mode": "mock", "message": "Mock driver active (no browser window needed)."}
+        if not self._started:
+            self.start()
+        fut = asyncio.run_coroutine_threadsafe(self._open_login_browser_async(), self._loop)
+        return fut.result(timeout=35)
+
+    async def _open_login_browser_async(self) -> dict[str, Any]:
+        ctx = await self._ensure_browser_context()
+        page = ctx.pages[0] if getattr(ctx, "pages", None) else await ctx.new_page()
+        if not (page.url or "").startswith("https://gemini.google.com/"):
+            await page.goto(GEMINI_APP_URL, wait_until="domcontentloaded", timeout=30000)
+        try:
+            await page.bring_to_front()
+        except Exception:
+            pass
+        needs_signin = await detect_signin_required(page)
+        msg = (
+            "Opened isolated Neon Studio Chromium window. Sign in to your Google account there; your session stays strictly in ~/.neon-studio/chrome-profile."
+            if needs_signin
+            else "Isolated Neon Studio Chromium window is signed in and ready."
+        )
+        return {"ok": True, "url": page.url, "signin_required": needs_signin, "message": msg}
+
     async def _ensure_browser_context(self) -> Any:
         if self._browser_ctx is not None:
             return self._browser_ctx
@@ -404,7 +459,7 @@ class NeonStudioWorker:
             "user_data_dir": str(self.profile_dir),
             "headless": False,
             "chromium_sandbox": True,
-            "ignore_default_args": ["--enable-automation", "--no-sandbox"],
+            "ignore_default_args": list(_HARDENED_IGNORE_DEFAULT_ARGS),
             "args": ["--disable-blink-features=AutomationControlled"],
         }
         if executable:
@@ -412,7 +467,7 @@ class NeonStudioWorker:
         self._browser_ctx = await self._playwright.chromium.launch_persistent_context(**launch_kwargs)
         return self._browser_ctx
 
-    async def _get_or_create_page(self, session_id: str) -> Any:
+    async def _get_or_create_page(self, session_id: str, desired_url: str = "") -> Any:
         page = self._pages.get(session_id)
         if page is not None:
             try:
@@ -422,9 +477,129 @@ class NeonStudioWorker:
                 pass
         ctx = await self._ensure_browser_context()
         page = await ctx.new_page()
-        await page.goto("https://gemini.google.com/app", wait_until="domcontentloaded", timeout=30000)
+        target_url = desired_url if desired_url.startswith("https://gemini.google.com/") else GEMINI_APP_URL
+        await page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
         self._pages[session_id] = page
         return page
+
+    async def _async_guard_gemini_page(self, page: Any, *, allow_signin: bool = False) -> None:
+        """Fail closed on CAPTCHA/anti-bot or unexpected redirects; never bypasses verification."""
+        url = (getattr(page, "url", "") or "").strip()
+        low_url = url.lower()
+        if "accounts.google.com" in low_url or await detect_signin_required(page):
+            if allow_signin:
+                return
+            raise RuntimeError(
+                "Web Gemini sign-in required. Click 'Sign in to Gemini' to sign in inside the isolated Neon Studio Chromium window."
+            )
+        if url and not url.startswith("https://gemini.google.com/"):
+            raise RuntimeError(f"Unexpected navigation away from gemini.google.com: {url[:100]}")
+        try:
+            title_low = (await page.title() or "").lower()
+        except Exception:
+            title_low = ""
+        for word in ("captcha", "unusual traffic", "verify you are human", "незвичайний трафік", "необычный трафик"):
+            if word in title_low:
+                raise RuntimeError("Google verification / CAPTCHA detected — stopping without bypass.")
+        try:
+            if await page.locator(CAPTCHA_IFRAME_SELECTOR).count() > 0:
+                raise RuntimeError("Inline CAPTCHA iframe detected — stopping without bypass.")
+        except RuntimeError:
+            raise
+        except Exception:
+            pass
+
+    async def _async_find_visible_editor(self, page: Any) -> Any | None:
+        for sel in PROMPT_INPUT_SELECTORS:
+            try:
+                loc = page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    return loc
+            except Exception:
+                continue
+        return None
+
+    async def _async_wait_for_input_or_signin(self, page: Any, session_id: str, *, timeout_s: float = 45.0) -> Any:
+        """Wait for the Gemini prompt editor; if sign-in is required, wait interactively up to signin_wait_s."""
+        notified_signin = False
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if await detect_signin_required(page):
+                if not notified_signin:
+                    notified_signin = True
+                    deadline = time.monotonic() + self.signin_wait_s
+                    try:
+                        await page.bring_to_front()
+                    except Exception:
+                        pass
+                    self.emit_event(
+                        {
+                            "type": "signin_required",
+                            "session_id": session_id,
+                            "message": (
+                                f"Google sign-in required. Please sign in inside the open Neon Studio Chromium window "
+                                f"(waiting up to {int(self.signin_wait_s)}s; your session stays locally in ~/.neon-studio/chrome-profile)."
+                            ),
+                        }
+                    )
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(
+                        "Timed out waiting for Google sign-in. Click 'Sign in to Gemini', sign in, and retry."
+                    )
+                await asyncio.sleep(1.0)
+                continue
+
+            await self._async_guard_gemini_page(page, allow_signin=False)
+            editor = await self._async_find_visible_editor(page)
+            if editor is not None:
+                return editor
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out after {int(timeout_s)}s waiting for Gemini Web prompt input box.")
+            await asyncio.sleep(0.5)
+
+    async def _async_extract_last_response_body(self, page: Any) -> tuple[str, bool]:
+        """Extract latest model-response text and reconstruct fenced gemini-tool-call/gemini-final code blocks."""
+        responses = page.locator(RESPONSE_SELECTOR)
+        count = await responses.count()
+        if count <= 0:
+            responses = page.locator("message-content, model-response .markdown")
+            count = await responses.count()
+            if count <= 0:
+                return "", False
+        last = responses.nth(count - 1)
+        body_loc = last.locator(RESPONSE_BODY_SELECTOR)
+        target = body_loc.last if await body_loc.count() > 0 else last
+        txt = (await target.inner_text(timeout=5000) or "").strip()
+        code_blocks: list[dict[str, Any]] = []
+        try:
+            code_blocks = await target.evaluate(
+                """(el) => {
+                    const blocks = [];
+                    for (const cb of el.querySelectorAll('code-block, pre')) {
+                        if (cb.tagName.toLowerCase() === 'pre' && cb.closest('code-block')) continue;
+                        const langEl = cb.querySelector('.code-block-decoration span, [class*="language"]');
+                        const codeEl = cb.querySelector('code') || cb;
+                        const lang = (langEl ? langEl.innerText : '').trim().toLowerCase();
+                        const code = (codeEl ? codeEl.innerText : '').trim();
+                        if (code) blocks.push({lang, code});
+                    }
+                    return blocks;
+                }"""
+            )
+        except Exception:
+            code_blocks = []
+        txt = reconstruct_fenced_blocks(txt, code_blocks)
+        return txt, bool(txt.strip())
+
+    async def _async_is_stop_visible(self, page: Any) -> bool:
+        for sel in STOP_BUTTON_SELECTORS:
+            try:
+                loc = page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    return True
+            except Exception:
+                continue
+        return False
 
     async def _send_via_playwright(
         self,
@@ -434,63 +609,139 @@ class NeonStudioWorker:
         reasoning: str,
         web_tool: str,
     ) -> str:
-        page = await self._get_or_create_page(session["id"])
-        if await detect_signin_required(page):
-            raise RuntimeError(
-                "Web Gemini sign-in required. Please sign in inside the isolated Neon Studio Chromium window and retry."
-            )
-        await select_model(page, model)
-        await select_reasoning(page, reasoning)
-        if web_tool and web_tool != "none":
-            await toggle_web_tool(page, web_tool)
+        session_id = session["id"]
+        desired_url = str(session.get("chat_url") or "")
+        page = await self._get_or_create_page(session_id, desired_url=desired_url)
 
-        # Locate prompt input
-        editor = None
-        for sel in PROMPT_INPUT_SELECTORS:
-            loc = page.locator(sel).first
-            if await loc.count() > 0 and await loc.is_visible():
-                editor = loc
-                break
-        if editor is None:
-            raise RuntimeError("Gemini Web prompt input box not found (run `neon-studio doctor`).")
+        # Verify Chromium sandbox integrity before sending any workspace context
+        sandbox_check = await asyncio.to_thread(audit_chrome_sandbox, self.profile_dir)
+        if not sandbox_check.get("ok", True):
+            raise RuntimeError(f"Chromium sandbox check failed: {sandbox_check}")
 
-        await editor.click()
-        await editor.fill(prompt)
-        await asyncio.sleep(0.2)
+        if self._send_input_lock is None:
+            self._send_input_lock = asyncio.Lock()
 
-        sent = False
-        for sel in SEND_BUTTON_SELECTORS:
-            btn = page.locator(sel).first
-            if await btn.count() > 0 and await btn.is_visible():
-                await btn.click()
-                sent = True
-                break
-        if not sent:
-            await editor.press("Enter")
-
-        # Wait for generation to finish
-        deadline = time.monotonic() + 180.0
-        await asyncio.sleep(1.2)
-        while time.monotonic() < deadline:
-            generating = False
-            for sel in STOP_BUTTON_SELECTORS:
+        for attempt in range(2):
+            async with self._send_input_lock:
                 try:
-                    loc = page.locator(sel).first
-                    if await loc.count() > 0 and await loc.is_visible():
-                        generating = True
-                        break
+                    await page.bring_to_front()
                 except Exception:
                     pass
-            if not generating:
-                break
-            await asyncio.sleep(0.8)
+                editor = await self._async_wait_for_input_or_signin(page, session_id, timeout_s=45.0)
+                if model and model.lower() != "auto":
+                    m_res = await select_model(page, model)
+                    if m_res.get("ok") and not m_res.get("already_selected"):
+                        self.emit_event(
+                            {
+                                "type": "model_selected",
+                                "session_id": session_id,
+                                "message": f"Web Gemini switched to {m_res.get('display', model)}",
+                            }
+                        )
+                if reasoning and reasoning.lower() not in ("default", ""):
+                    await select_reasoning(page, reasoning)
+                if web_tool and web_tool != "none":
+                    await toggle_web_tool(page, web_tool)
 
-        # Read latest response bubble
-        responses = page.locator("message-content, model-response .markdown")
-        cnt = await responses.count()
-        if cnt == 0:
-            return ""
-        return (await responses.nth(cnt - 1).inner_text(timeout=5000)).strip()
+                n0 = await page.locator(RESPONSE_SELECTOR).count()
+                await editor.click(timeout=10000)
+
+                # Multiline / large prompts with code fences are safer via insert_text on Quill contenteditable
+                use_insert_text = len(prompt) > 2500 or "\n" in prompt
+                if use_insert_text:
+                    try:
+                        await page.keyboard.insert_text(prompt)
+                    except Exception:
+                        await editor.fill(prompt, timeout=15000)
+                else:
+                    try:
+                        await editor.fill(prompt, timeout=15000)
+                    except Exception:
+                        await page.keyboard.insert_text(prompt)
+
+                await asyncio.sleep(0.35)
+                sent = False
+                for sel in SEND_BUTTON_SELECTORS:
+                    try:
+                        btn = page.locator(sel).first
+                        if await btn.count() > 0 and await btn.is_visible() and await btn.is_enabled():
+                            await btn.click(timeout=10000)
+                            sent = True
+                            break
+                    except Exception:
+                        continue
+                if not sent:
+                    await page.keyboard.press("Enter")
+
+            # Release _send_input_lock immediately so 1-4 parallel tabs stream/wait concurrently
+            t0 = time.monotonic()
+            last_len = 0
+            last_change = t0
+            saw_new = False
+            dr_confirmed = False
+            effective_timeout = max(self.turn_timeout_s, 600.0) if web_tool == "deep_research" else self.turn_timeout_s
+            min_idle = 20.0 if web_tool == "deep_research" else (8.0 if web_tool in ("image", "video", "music", "canvas") else self.stable_s)
+
+            while time.monotonic() - t0 < effective_timeout:
+                await self._async_guard_gemini_page(page, allow_signin=False)
+                if web_tool == "deep_research" and not dr_confirmed:
+                    if await async_maybe_confirm_deep_research(page):
+                        dr_confirmed = True
+                        last_change = time.monotonic()
+                        self.emit_event(
+                            {
+                                "type": "deep_research_running",
+                                "session_id": session_id,
+                                "message": "Deep Research plan confirmed — gathering sources...",
+                            }
+                        )
+
+                cnt = await page.locator(RESPONSE_SELECTOR).count()
+                if cnt > n0:
+                    saw_new = True
+                    txt, has_body = await self._async_extract_last_response_body(page)
+                    cur_len = len(txt)
+                    if cur_len != last_len:
+                        last_len = cur_len
+                        last_change = time.monotonic()
+
+                    stop_vis = await self._async_is_stop_visible(page)
+                    if has_body and not stop_vis:
+                        idle_for = time.monotonic() - last_change
+                        parsed = extract_protocol_messages(txt)
+                        if (parsed["tool_calls"] or parsed["finals"]) and idle_for >= 1.5:
+                            break
+                        if web_tool == "deep_research":
+                            low_txt = txt.lower()
+                            if any(mk in low_txt for mk in DEEP_RESEARCH_PROGRESS_MARKERS) and (time.monotonic() - t0) < (effective_timeout - 30.0):
+                                await asyncio.sleep(1.0)
+                                continue
+                        if idle_for >= min_idle:
+                            break
+                await asyncio.sleep(0.6)
+
+            body_text = ""
+            if saw_new:
+                body_text, _ = await self._async_extract_last_response_body(page)
+                if web_tool in ("deep_research", "canvas", "google_search"):
+                    panel_text = await async_extract_immersive_panel(page)
+                    if panel_text and panel_text not in body_text:
+                        body_text = f"{body_text}\n\n---\n{panel_text}".strip()
+
+            # Persist chat URL for multi-turn continuity
+            cur_url = getattr(page, "url", "") or ""
+            if cur_url.startswith("https://gemini.google.com/app/"):
+                with self._lock:
+                    s = self._sessions.get(session_id)
+                    if s is not None:
+                        s["chat_url"] = cur_url
+                        self._persist_session(s)
+
+            if body_text.strip() or attempt == 1:
+                return body_text.strip()
+            await asyncio.sleep(1.5)
+
+        return ""
 
     async def _invoke_driver(
         self,
