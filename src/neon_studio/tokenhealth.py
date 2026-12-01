@@ -20,9 +20,11 @@ class TokenHealthTracker:
         warn_thresholds: tuple[int, ...] = (85, 90, 98),
     ) -> None:
         base = Path(state_dir) if state_dir is not None else default_state_dir()
+        self.state_dir = base
         self.dir = base / "tokenhealth"
         self.usage_log = self.dir / "usage_history.jsonl"
         self.turns_log = self.dir / "turns_telemetry.jsonl"
+        self.tokenhealth_log = base / "tokenhealth.jsonl"
         self.warn_thresholds = tuple(sorted(set(warn_thresholds)))
         self._lock = threading.Lock()
         self._last_usage: dict[str, Any] = {
@@ -41,71 +43,164 @@ class TokenHealthTracker:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    def record_usage(self, snapshot: dict[str, Any]) -> dict[str, Any]:
-        """Persist a /usage snapshot and return any newly crossed threshold alerts."""
+    def record_usage(
+        self,
+        snapshot: dict[str, Any] | None = None,
+        *,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cached_tokens: int = 0,
+        thinking_tokens: int = 0,
+        backend: str = "api",
+        latency_ms: float = 0.0,
+        usage_source: str = "estimated",
+        session_id: str = "",
+        model: str = "",
+    ) -> dict[str, Any]:
+        """Persist a /usage snapshot and/or exact API token usage and return newly crossed threshold alerts."""
         alerts: list[dict[str, Any]] = []
         now_ts = time.time()
-        entry = {
-            "ts_utc": snapshot.get("updated_utc") or utc_now(),
+        snap = snapshot if isinstance(snapshot, dict) else {}
+        ts_utc = snap.get("updated_utc") or utc_now()
+        entry: dict[str, Any] = {
+            "ts_utc": ts_utc,
             "ts_epoch": round(now_ts, 3),
-            "ok": bool(snapshot.get("ok")),
-            "plan": snapshot.get("plan") or "ULTRA",
-            "current_pct": snapshot.get("current_pct"),
-            "current_reset": snapshot.get("current_reset") or "",
-            "weekly_pct": snapshot.get("weekly_pct"),
-            "weekly_reset": snapshot.get("weekly_reset") or "",
+            "ok": bool(snap.get("ok")) if snapshot is not None else True,
+            "plan": snap.get("plan") or "ULTRA",
+            "current_pct": snap.get("current_pct"),
+            "current_reset": snap.get("current_reset") or "",
+            "weekly_pct": snap.get("weekly_pct"),
+            "weekly_reset": snap.get("weekly_reset") or "",
         }
+
+        has_tokens = (
+            input_tokens is not None
+            or output_tokens is not None
+            or int(cached_tokens or 0) > 0
+            or int(thinking_tokens or 0) > 0
+        )
+        token_rec: dict[str, Any] | None = None
+        if has_tokens:
+            in_tok = max(0, int(input_tokens or 0))
+            out_tok = max(0, int(output_tokens or 0))
+            c_tok = max(0, int(cached_tokens or 0))
+            t_tok = max(0, int(thinking_tokens or 0))
+            token_rec = {
+                "ts_utc": ts_utc,
+                "ts_epoch": round(now_ts, 3),
+                "session_id": str(session_id or ""),
+                "model": str(model or snap.get("model") or "unknown"),
+                "backend": str(backend or "api"),
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "cached_tokens": c_tok,
+                "thinking_tokens": t_tok,
+                "latency_ms": round(max(0.0, float(latency_ms or 0.0)), 3),
+                "usage_source": str(usage_source or "estimated"),
+                "usage": {
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "cached_tokens": c_tok,
+                    "thinking_tokens": t_tok,
+                },
+            }
+
         with self._lock:
-            self._last_usage = dict(entry)
-            self._append_jsonl(self.usage_log, entry)
+            if snapshot is not None:
+                self._last_usage = dict(entry)
+                self._append_jsonl(self.usage_log, entry)
 
-            for bucket_name, pct in (("5h", entry["current_pct"]), ("weekly", entry["weekly_pct"])):
-                if not isinstance(pct, (int, float)) or isinstance(pct, bool):
-                    continue
-                for thr in self.warn_thresholds:
-                    key = (bucket_name, thr)
-                    if pct >= thr and key not in self._notified_buckets:
-                        self._notified_buckets.add(key)
-                        alerts.append(
-                            {
-                                "bucket": bucket_name,
-                                "threshold_pct": thr,
-                                "current_pct": pct,
-                                "ts_utc": entry["ts_utc"],
-                            }
-                        )
-                    elif pct < max(0, thr - 5) and key in self._notified_buckets:
-                        self._notified_buckets.discard(key)
+                for bucket_name, pct in (("5h", entry["current_pct"]), ("weekly", entry["weekly_pct"])):
+                    if not isinstance(pct, (int, float)) or isinstance(pct, bool):
+                        continue
+                    for thr in self.warn_thresholds:
+                        key = (bucket_name, thr)
+                        if pct >= thr and key not in self._notified_buckets:
+                            self._notified_buckets.add(key)
+                            alerts.append(
+                                {
+                                    "bucket": bucket_name,
+                                    "threshold_pct": thr,
+                                    "current_pct": pct,
+                                    "ts_utc": entry["ts_utc"],
+                                }
+                            )
+                        elif pct < max(0, thr - 5) and key in self._notified_buckets:
+                            self._notified_buckets.discard(key)
 
-        return {"snapshot": entry, "alerts": alerts}
+            if token_rec is not None:
+                self._append_jsonl(self.tokenhealth_log, token_rec)
+
+        out: dict[str, Any] = {"snapshot": entry, "alerts": alerts}
+        if token_rec is not None:
+            out["token_usage"] = token_rec
+        return out
 
     def record_turn(
         self,
         *,
-        session_id: str,
+        session_id: str = "",
         model: str,
-        reasoning: str,
-        role: str,
-        prompt_chars: int,
-        reply_chars: int,
-        tool_calls_count: int,
-        duration_s: float,
+        reasoning: str = "high",
+        role: str = "executor",
+        prompt_chars: int = 0,
+        reply_chars: int = 0,
+        tool_calls_count: int = 0,
+        duration_s: float = 0.0,
         status: str = "ok",
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cached_tokens: int = 0,
+        thinking_tokens: int = 0,
+        backend: str = "api",
+        latency_ms: float = 0.0,
+        usage_source: str = "estimated",
     ) -> dict[str, Any]:
+        in_tok = (
+            max(0, int(input_tokens))
+            if input_tokens is not None
+            else (max(1, int(prompt_chars) // 4) if int(prompt_chars) > 0 else 0)
+        )
+        out_tok = (
+            max(0, int(output_tokens))
+            if output_tokens is not None
+            else (max(1, int(reply_chars) // 4) if int(reply_chars) > 0 else 0)
+        )
+        c_tok = max(0, int(cached_tokens or 0))
+        t_tok = max(0, int(thinking_tokens or 0))
+        eff_latency_ms = (
+            round(float(latency_ms), 3)
+            if latency_ms and float(latency_ms) > 0.0
+            else round(max(0.0, float(duration_s)) * 1000.0, 3)
+        )
         rec = {
             "ts_utc": utc_now(),
-            "session_id": session_id,
-            "model": model,
-            "reasoning": reasoning,
-            "role": role,
+            "session_id": str(session_id or ""),
+            "model": str(model or "unknown"),
+            "reasoning": str(reasoning or "high"),
+            "role": str(role or "executor"),
+            "backend": str(backend or "api"),
             "prompt_chars": int(prompt_chars),
             "reply_chars": int(reply_chars),
             "tool_calls_count": int(tool_calls_count),
             "duration_s": round(float(duration_s), 3),
-            "status": status,
+            "latency_ms": eff_latency_ms,
+            "status": str(status or "ok"),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cached_tokens": c_tok,
+            "thinking_tokens": t_tok,
+            "usage_source": str(usage_source or "estimated"),
+            "usage": {
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "cached_tokens": c_tok,
+                "thinking_tokens": t_tok,
+            },
         }
         with self._lock:
             self._append_jsonl(self.turns_log, rec)
+            self._append_jsonl(self.tokenhealth_log, rec)
         return rec
 
     def estimate_burn_rate_per_hour(self, *, window_seconds: float = 3600.0) -> float | None:

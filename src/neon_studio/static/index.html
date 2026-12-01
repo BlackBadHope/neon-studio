@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23090b0f'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-weight='bold' font-size='18' fill='%2310b981'%3EN%3C/text%3E%3C/svg%3E" />
-<title>Neon Studio — Local Fail-Closed AI Coding Studio</title>
+<title>Neon Studio v0.3.0 — Gemini Harness Pack</title>
 <style>
   :root {
     --bg: #090b0f;
@@ -293,6 +293,35 @@
     .modal-foot { flex-direction: column; align-items: stretch; }
     .panel-drawer { width: 100vw; max-width: 100vw; }
   }
+  .brand-sub { font-size: 10px; color: var(--muted); font-family: var(--mono); margin-top: 2px; }
+  .ks-pill {
+    font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 4px 9px; border-radius: 999px;
+    border: 1px solid rgba(16,185,129,0.45); background: var(--emerald-dim); color: var(--emerald);
+  }
+  .ks-pill.ro { border-color: rgba(245,158,11,0.5); background: var(--amber-dim); color: #fde68a; }
+  .ks-pill.panic { border-color: rgba(239,68,68,0.55); background: var(--danger-dim); color: #fca5a5; }
+  .backend-badge {
+    font-family: var(--mono); font-size: 10px; padding: 3px 7px; border-radius: 5px;
+    background: var(--blue-dim); color: var(--blue); border: 1px solid rgba(96,165,250,0.35);
+  }
+  .web-only-ctrl.web-hidden { display: none; }
+  .harness-card {
+    padding: 10px 12px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg); display: flex; flex-direction: column; gap: 6px;
+  }
+  .harness-card-head {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    font-family: var(--mono); font-size: 11.5px; font-weight: 700; color: var(--text);
+  }
+  .harness-kv {
+    font-family: var(--mono); font-size: 11px; color: var(--muted); line-height: 1.45;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .harness-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+  .harness-footer {
+    padding: 10px 16px; border-top: 1px solid var(--border); font-family: var(--mono);
+    font-size: 10.5px; color: var(--muted); text-align: center;
+  }
 </style>
 </head>
 <body>
@@ -300,7 +329,10 @@
 <div class="app">
   <aside id="sidebar" class="sidebar">
     <div class="brand">
-      <span class="brand-title">NEON STUDIO</span>
+      <div>
+        <div class="brand-title">NEON STUDIO</div>
+        <div class="brand-sub">Gemini Harness Pack</div>
+      </div>
       <span id="version-badge" class="badge">v__NEON_VERSION__</span>
     </div>
     <div class="sidebar-actions">
@@ -341,14 +373,25 @@
         <button id="btn-pending-go" class="amber go-pending-btn" type="button" title="Re-open pending GO approval">Pending GO</button>
       </div>
       <div class="controls">
+        <select id="sel-backend" title="Execution Backend">
+          <option value="auto">Backend: Auto</option>
+          <option value="api">Official API</option>
+          <option value="cli">Gemini CLI</option>
+          <option value="web">Web Ultra</option>
+        </select>
+        <span id="backend-badge" class="backend-badge" title="Active execution backend">active: auto</span>
         <select id="sel-role" title="Session Mode">
           <option value="executor">2-in-1 Executor+Auditor</option>
           <option value="auditor">Read-Only Lock</option>
         </select>
         <select id="sel-model" title="Gemini Model">
           <option value="gemini-4-neon">Gemini 4 Neon</option>
-          <option value="gemini-4-carbon">Gemini 4 Carbon</option>
           <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
+          <option value="gemini-4-carbon">Gemini 4 Carbon</option>
+          <option value="gemini-4-argon">Gemini 4 Argon</option>
+          <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+          <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+          <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
           <option value="auto">Auto</option>
         </select>
         <select id="sel-reasoning" title="Reasoning Level">
@@ -356,16 +399,18 @@
           <option value="medium">Reasoning: Medium</option>
           <option value="low">Reasoning: Low</option>
         </select>
-        <select id="sel-web-tool" title="Native Web Gemini Tool">
+        <select id="sel-web-tool" class="web-only-ctrl" title="Native Web Gemini Tool">
           <option value="none">Web Tool: None</option>
           <option value="google_search">Google Search</option>
           <option value="deep_research">Deep Research</option>
           <option value="canvas">Canvas</option>
           <option value="image">Create Image</option>
         </select>
-        <button id="btn-login-browser" class="blue" title="Sign in to Google Gemini in Neon's isolated browser (auto-hides once signed in)">Sign in to Gemini</button>
-        <button id="btn-show-browser" title="Show isolated Gemini browser window (e.g. for CAPTCHA or inspection)">Show Browser</button>
-        <button id="btn-hide-browser" title="Hide isolated Gemini browser (Windows Ghost Mode; standard window on macOS/Linux)">Hide Browser</button>
+        <button id="btn-login-browser" class="blue web-only-ctrl" title="Sign in to Google Gemini in Neon's isolated browser (auto-hides once signed in)">Sign in to Gemini</button>
+        <button id="btn-show-browser" class="web-only-ctrl" title="Show isolated Gemini browser window (e.g. for CAPTCHA or inspection)">Show Browser</button>
+        <button id="btn-hide-browser" class="web-only-ctrl" title="Hide isolated Gemini browser (Windows Ghost Mode; standard window on macOS/Linux)">Hide Browser</button>
+        <button id="btn-killswitch-pill" class="ks-pill" type="button" title="Killswitch posture (1-click toggle RO / OPEN)">OPEN</button>
+        <button id="btn-open-harness" class="blue" type="button" title="Open Gemini Harness Pack telemetry &amp; controls">Harness Pack</button>
         <button id="btn-revoke-go" class="danger" disabled title="No active GO scope to revoke for this session">Revoke GO</button>
         <button id="btn-cancel-turn" title="Cancel active turn">Stop</button>
       </div>
@@ -490,6 +535,19 @@
   <div id="ledger-body" class="drawer-body"></div>
 </div>
 
+<!-- Gemini Harness Pack Drawer -->
+<div id="harness-drawer" class="panel-drawer" role="dialog" aria-modal="false" aria-labelledby="harness-drawer-title">
+  <div class="drawer-head">
+    <strong id="harness-drawer-title" style="font-family:var(--mono);color:var(--emerald)">GEMINI HARNESS PACK</strong>
+    <div style="display:flex;gap:6px;">
+      <button id="btn-refresh-harness" class="blue" type="button">Refresh</button>
+      <button id="btn-close-harness" type="button">Close</button>
+    </div>
+  </div>
+  <div id="harness-body" class="drawer-body"></div>
+  <div class="harness-footer">Local-First MIT &bull; Optional Integrity Cloud Pro/Team (Ed25519 Witness &amp; Fleet PANIC)</div>
+</div>
+
 <script nonce="__CSP_NONCE__">
 (() => {
   const CSRF = "__NEON_CSRF_TOKEN__";
@@ -534,6 +592,7 @@
       localStorage.setItem(
         PREFS_KEY,
         JSON.stringify({
+          backend: $("sel-backend").value,
           role: $("sel-role").value,
           model: $("sel-model").value,
           reasoning: $("sel-reasoning").value,
@@ -1361,6 +1420,7 @@
     if (res && res.ok && res.settings) {
       const st = res.settings;
       serverLockedRo = Boolean(st.locked_ro) || DEFAULT_ROLE === "auditor";
+      if (st.backend) $("sel-backend").value = st.backend;
       if (st.role) $("sel-role").value = st.role;
       $("sel-role").disabled = serverLockedRo;
       if (st.model) $("sel-model").value = st.model;
@@ -1894,13 +1954,17 @@
       await api("/api/settings", {
         method: "POST",
         body: JSON.stringify({
+          backend: $("sel-backend").value,
           role: $("sel-role").value,
           model: $("sel-model").value,
           reasoning: $("sel-reasoning").value,
         }),
       });
+      if (changedField === "backend") {
+        await loadBackends();
+      }
     }
-    if (activeSessionId) {
+    if (activeSessionId && changedField !== "backend") {
       await api(`/api/sessions/${encodeURIComponent(activeSessionId)}`, {
         method: "PATCH",
         body: JSON.stringify({
@@ -1912,6 +1976,7 @@
       });
     }
   }
+  $("sel-backend").addEventListener("change", () => syncSettings("backend"));
   $("sel-role").onchange = () => syncSettings("role");
   $("sel-model").onchange = () => syncSettings("model");
   $("sel-reasoning").onchange = () => syncSettings("reasoning");
@@ -2096,6 +2161,248 @@
     recordLiveEvent(activeSessionId, "swarm_started", txt, { cls: r && r.ok ? "event" : "error" });
   };
 
+  let currentKillswitchPosture = "OPEN";
+
+  function applyBackendUi(activeBackend, requestedBackend, available) {
+    const active = String(activeBackend || "auto").toLowerCase();
+    const requested = String(requestedBackend || $("sel-backend").value || "auto").toLowerCase();
+    if ($("sel-backend").value !== requested && ["auto", "api", "cli", "web"].includes(requested)) {
+      $("sel-backend").value = requested;
+    }
+    const badge = $("backend-badge");
+    const labelMap = { api: "API", cli: "CLI", web: "WEB", auto: "AUTO" };
+    badge.textContent = `active: ${labelMap[active] || active.toUpperCase()}`;
+    const av = available && typeof available === "object" ? available : {};
+    const apiAv = av.api && typeof av.api === "object" ? av.api : {};
+    const cliAv = av.cli && typeof av.cli === "object" ? av.cli : {};
+    const webAv = av.web && typeof av.web === "object" ? av.web : {};
+    const hasKey = Boolean(apiAv.api_key_set ?? av.api_key_set);
+    const hasSdk = Boolean(apiAv.sdk_installed ?? av.google_genai_sdk);
+    const hasCli = Boolean(cliAv.available ?? av.gemini_cli);
+    const hasPw = Boolean(webAv.playwright_installed ?? av.playwright);
+    badge.title = `requested=${requested}, active=${active}, api_key=${hasKey}, genai_sdk=${hasSdk}, gemini_cli=${hasCli}, playwright=${hasPw}`;
+    const isWeb = active === "web" || requested === "web";
+    document.querySelectorAll(".web-only-ctrl").forEach((el) => {
+      el.classList.toggle("web-hidden", !isWeb);
+    });
+  }
+
+  async function loadBackends() {
+    const r = await api("/api/backends", { suppressBanner: true });
+    if (!r || !r.ok) return;
+    applyBackendUi(r.active, r.requested, r.available);
+    if (Array.isArray(r.models) && r.models.length) {
+      const sel = $("sel-model");
+      const existing = new Set(Array.from(sel.options).map((o) => o.value));
+      for (const m of r.models) {
+        const val = typeof m === "string" ? m : (m && m.id ? String(m.id) : "");
+        if (val && !existing.has(val)) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = (typeof m === "object" && m.label) ? String(m.label) : val;
+          sel.appendChild(opt);
+          existing.add(val);
+        }
+      }
+    }
+  }
+
+  function renderKillswitchPill(ks) {
+    const pill = $("btn-killswitch-pill");
+    if (!pill) return;
+    const data = ks && typeof ks === "object" ? ks : {};
+    const posture = String(data.posture || (data.active ? "KILL" : "OPEN")).toUpperCase();
+    currentKillswitchPosture = posture;
+    pill.className = "ks-pill";
+    if (posture === "READ_ONLY") {
+      pill.textContent = "RO";
+      pill.classList.add("ro");
+      pill.title = `Killswitch READ_ONLY${data.reason ? ": " + data.reason : ""} (click to reset OPEN)`;
+    } else if (posture === "KILL" || posture === "LOCKDOWN" || data.active) {
+      pill.textContent = "PANIC";
+      pill.classList.add("panic");
+      pill.title = `Killswitch ${posture}${data.reason ? ": " + data.reason : ""} (click to reset OPEN)`;
+    } else {
+      pill.textContent = "OPEN";
+      pill.title = "Killswitch OPEN (click to toggle READ_ONLY)";
+    }
+  }
+
+  async function loadKillswitch() {
+    const r = await api("/api/killswitch", { suppressBanner: true });
+    if (r && r.ok && r.killswitch) renderKillswitchPill(r.killswitch);
+  }
+
+  async function postKillswitch(payload) {
+    const r = await api("/api/killswitch", { method: "POST", body: JSON.stringify(payload) });
+    if (r && r.ok && r.killswitch) renderKillswitchPill(r.killswitch);
+    else await loadKillswitch();
+    if ($("harness-drawer").classList.contains("open")) await loadHarnessPack();
+  }
+
+  $("btn-killswitch-pill").addEventListener("click", async () => {
+    if (currentKillswitchPosture === "OPEN") {
+      await postKillswitch({ action: "trip", mode: "READ_ONLY", reason: "UI quick RO toggle" });
+    } else {
+      await postKillswitch({ action: "reset", reason: "UI quick reset to OPEN" });
+    }
+  });
+
+  function makeHarnessCard(title, badgeText, badgeCls, lines, actions) {
+    const card = document.createElement("div");
+    card.className = "harness-card";
+    const head = document.createElement("div");
+    head.className = "harness-card-head";
+    const titleEl = document.createElement("span");
+    titleEl.textContent = title;
+    const badge = document.createElement("span");
+    badge.className = "badge" + (badgeCls ? " " + badgeCls : "");
+    badge.textContent = badgeText;
+    head.appendChild(titleEl);
+    head.appendChild(badge);
+    card.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "harness-kv";
+    body.textContent = (lines || []).filter(Boolean).join("\n") || "Idle / no data yet.";
+    card.appendChild(body);
+
+    if (Array.isArray(actions) && actions.length) {
+      const actRow = document.createElement("div");
+      actRow.className = "harness-actions";
+      for (const act of actions) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        if (act.cls) btn.className = act.cls;
+        btn.textContent = act.label;
+        btn.addEventListener("click", act.onClick);
+        actRow.appendChild(btn);
+      }
+      card.appendChild(actRow);
+    }
+    return card;
+  }
+
+  async function loadHarnessPack() {
+    const body = $("harness-body");
+    if (!body) return;
+    body.textContent = "Loading Harness Pack telemetry...";
+    const [ksRes, forRes, evRes, conRes, t0Res, qRes] = await Promise.all([
+      api("/api/killswitch", { suppressBanner: true }),
+      api("/api/forensics", { suppressBanner: true }),
+      api("/api/evidence", { suppressBanner: true }),
+      api("/api/swarm/consensus", { suppressBanner: true }),
+      api("/api/audit/t0", { suppressBanner: true }),
+      api("/api/audit/quarantine", { suppressBanner: true }),
+    ]);
+
+    body.textContent = "";
+
+    // 1. Killswitch Posture & Trip/Reset controls
+    const ks = (ksRes && ksRes.ok && ksRes.killswitch) ? ksRes.killswitch : { posture: currentKillswitchPosture, active: false, reason: "idle" };
+    renderKillswitchPill(ks);
+    const ksPosture = String(ks.posture || "OPEN").toUpperCase();
+    const ksCls = ksPosture === "READ_ONLY" ? "warn" : (ksPosture === "KILL" || ksPosture === "LOCKDOWN" || ks.active ? "danger" : "");
+    body.appendChild(makeHarnessCard(
+      "1. Killswitch Posture",
+      ksPosture,
+      ksCls,
+      [
+        `active: ${Boolean(ks.active)}`,
+        `reason: ${ks.reason || "none"}`,
+      ],
+      [
+        { label: "Trip RO", cls: "amber", onClick: () => postKillswitch({ action: "trip", mode: "READ_ONLY", reason: "Harness Pack UI RO" }) },
+        { label: "Trip PANIC", cls: "danger", onClick: () => postKillswitch({ action: "trip", mode: "KILL", reason: "Harness Pack UI PANIC" }) },
+        { label: "Reset OPEN", cls: "primary", onClick: () => postKillswitch({ action: "reset", reason: "Harness Pack UI reset" }) },
+      ]
+    ));
+
+    // 2. Token Forensics
+    const f = (forRes && forRes.ok && forRes.forensics) ? forRes.forensics : null;
+    const fAnoms = f && Array.isArray(f.anomalies) ? f.anomalies : [];
+    const fHitPct = f && typeof f.cache_hit_ratio === "number" ? `${(f.cache_hit_ratio * 100).toFixed(1)}%` : "--%";
+    const fCostVal = f ? (typeof f.estimated_cost_usd === "number" ? f.estimated_cost_usd : (typeof f.total_cost_usd === "number" ? f.total_cost_usd : null)) : null;
+    const fCost = fCostVal !== null ? `$${fCostVal.toFixed(4)}` : "$0.0000";
+    body.appendChild(makeHarnessCard(
+      "2. Token Forensics",
+      fAnoms.length ? `${fAnoms.length} anomalies` : "CLEAN",
+      fAnoms.length ? "warn" : "",
+      f ? [
+        `turns: ${f.total_turns ?? 0} · est. cost: ${fCost}`,
+        `cache hit: ${fHitPct}`,
+        fAnoms.length ? `anomalies: ${fAnoms.map((a) => (typeof a === "string" ? a : (a.kind || a.code || JSON.stringify(a)))).slice(0, 4).join(", ")}` : "anomalies: none",
+      ] : ["Idle (no forensic turns recorded yet)."]
+    ));
+
+    // 3. Evidence Gate
+    const ev = (evRes && evRes.ok && evRes.evidence) ? evRes.evidence : null;
+    const evRecent = ev && Array.isArray(ev.recent) ? ev.recent : [];
+    const evHits = ev ? (ev.cache_hits_saved ?? ev.cache_hits ?? 0) : 0;
+    body.appendChild(makeHarnessCard(
+      "3. Evidence Gate",
+      `${ev ? (ev.total_entries ?? 0) : 0} cached`,
+      "ro",
+      ev ? [
+        `cached PASS entries: ${ev.total_entries ?? 0}`,
+        `cache hits saved: ${evHits}`,
+        evRecent.length ? `recent: ${evRecent.slice(0, 3).map((x) => (typeof x === "string" ? x : (x.command || x.gate || x.key || x.target || "entry"))).join(", ")}` : "recent: none",
+      ] : ["Idle (no cached evidence entries)."],
+      [
+        {
+          label: "Clear Cache",
+          cls: "danger",
+          onClick: async () => {
+            await api("/api/evidence/clear", { method: "POST", body: "{}" });
+            await loadHarnessPack();
+          },
+        },
+      ]
+    ));
+
+    // 4. Swarm Orthogonal Consensus & Zero-LLM Heartbeat
+    const con = (conRes && conRes.ok && conRes.consensus) ? conRes.consensus : null;
+    const hb = con && con.heartbeat && typeof con.heartbeat === "object" ? con.heartbeat : null;
+    const conDecision = con ? String(con.decision || con.status || "NONE").toUpperCase() : "IDLE";
+    const hbStatus = hb ? String(hb.status || (hb.alive !== undefined ? (hb.alive ? "healthy" : "stalled") : "idle")) : "idle";
+    const hbLlm = hb && typeof hb.llm_calls_used === "number" ? hb.llm_calls_used : 0;
+    body.appendChild(makeHarnessCard(
+      "4. Swarm Consensus & Heartbeat",
+      conDecision === "NONE" ? "IDLE" : conDecision,
+      conDecision === "VETO" ? "danger" : "ro",
+      con ? [
+        `decision: ${con.decision || "NONE"} · approved: ${con.approved === null || con.approved === undefined ? "n/a" : String(Boolean(con.approved))}`,
+        `observations: ${Array.isArray(con.observations) ? con.observations.length : 0}`,
+        `heartbeat: ${hbStatus} (llm_calls=${hbLlm})`,
+      ] : ["Idle (no active swarm consensus round)."]
+    ));
+
+    // 5. Uroboros T0 Audit & Pedigree Quarantine
+    const t0 = (t0Res && t0Res.ok && t0Res.audit) ? t0Res.audit : null;
+    const q = (qRes && qRes.ok && qRes.quarantine) ? qRes.quarantine : null;
+    const qMap = q && typeof (q.items || q.entries) === "object" && (q.items || q.entries) !== null ? (q.items || q.entries) : {};
+    const qEntries = Object.keys(qMap);
+    const t0Findings = t0 && Array.isArray(t0.findings) ? t0.findings : [];
+    const t0Grade = t0 ? `${t0.grade || "?"} (${t0.score ?? "--"})` : "N/A";
+    body.appendChild(makeHarnessCard(
+      "5. Uroboros T0 Audit & Quarantine",
+      t0Grade,
+      t0 && t0.corridor_open === false ? "danger" : "",
+      [
+        t0 ? `corridor_open: ${Boolean(t0.corridor_open)} · findings: ${t0Findings.length}` : "T0 audit: not yet run",
+        `quarantine entries (${qEntries.length}): ${qEntries.length ? qEntries.slice(0, 5).join(", ") : "none"}`,
+      ]
+    ));
+  }
+
+  $("btn-open-harness").addEventListener("click", async () => {
+    setMobileSidebarOpen(false);
+    $("harness-drawer").classList.add("open");
+    await loadHarnessPack();
+  });
+  $("btn-close-harness").addEventListener("click", () => $("harness-drawer").classList.remove("open"));
+  $("btn-refresh-harness").addEventListener("click", loadHarnessPack);
+
   $("btn-open-ledger").onclick = async () => { setMobileSidebarOpen(false); $("ledger-drawer").classList.add("open"); await loadLedger(); };
   $("btn-close-ledger").onclick = () => $("ledger-drawer").classList.remove("open");
   $("btn-verify-ledger").onclick = loadLedger;
@@ -2108,6 +2415,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     if ($("swarm-modal").classList.contains("open")) { $("swarm-modal").classList.remove("open"); return; }
+    if ($("harness-drawer").classList.contains("open")) { $("harness-drawer").classList.remove("open"); return; }
     if ($("ledger-drawer").classList.contains("open")) { $("ledger-drawer").classList.remove("open"); return; }
     if ($("go-modal").classList.contains("open") && !goInFlight) { $("go-modal").classList.remove("open"); renderGoScopeControls(); return; }
     if ($("sidebar").classList.contains("open")) setMobileSidebarOpen(false);
@@ -2115,6 +2423,8 @@
 
   (async () => {
     await hydrateSettings();
+    await loadBackends();
+    await loadKillswitch();
     await loadSessions();
     await refreshHealth();
     const u = await api("/api/usage", { suppressBanner: true });
@@ -2125,7 +2435,7 @@
       showNextGoModal();
     }
     connectSSE();
-    setInterval(() => { refreshHealth(); renderGoScopeControls(); }, 15000);
+    setInterval(() => { refreshHealth(); loadKillswitch(); loadBackends(); renderGoScopeControls(); }, 15000);
   })();
 })();
 </script>

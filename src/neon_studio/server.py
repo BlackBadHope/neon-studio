@@ -272,6 +272,18 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
         events = ledger.read_events(limit=limit)
         self._send_json({"ok": True, "events": events, "verify": verify})
 
+    def _handle_get_evidence(self, qs: dict[str, list[str]]) -> None:
+        raw_limit = (qs.get("limit") or ["20"])[0].strip()
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            self._send_json({"ok": False, "error": "Invalid limit parameter (must be integer)"}, HTTPStatus.BAD_REQUEST)
+            return
+        if limit < 1 or limit > 10000:
+            self._send_json({"ok": False, "error": "limit must be between 1 and 10000"}, HTTPStatus.BAD_REQUEST)
+            return
+        self._send_json({"ok": True, "evidence": self.outer.worker.get_evidence_status(limit=limit)})
+
     def do_GET(self) -> None:
         if not self._check_host():
             return
@@ -322,6 +334,27 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/usage":
                 self._send_json({"ok": True, "usage": self.outer.worker.tokenhealth.get_summary()})
+                return
+            if path == "/api/backends":
+                self._send_json({"ok": True, **self.outer.worker.get_backends_status()})
+                return
+            if path == "/api/killswitch":
+                self._send_json({"ok": True, "killswitch": self.outer.worker.get_killswitch_status()})
+                return
+            if path == "/api/forensics":
+                self._send_json({"ok": True, "forensics": self.outer.worker.get_forensics_report()})
+                return
+            if path == "/api/evidence":
+                self._handle_get_evidence(qs)
+                return
+            if path == "/api/audit/t0":
+                self._send_json({"ok": True, "audit": self.outer.worker.get_t0_audit()})
+                return
+            if path == "/api/audit/quarantine":
+                self._send_json({"ok": True, "quarantine": self.outer.worker.get_quarantine_status()})
+                return
+            if path == "/api/swarm/consensus":
+                self._send_json({"ok": True, "consensus": self.outer.worker.get_swarm_consensus()})
                 return
 
         self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
@@ -405,6 +438,70 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
         res = decide_fn(go_id, **kwargs)
         self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
 
+    def _handle_post_killswitch(self, body: dict[str, Any]) -> None:
+        raw_action = body.get("action")
+        if not isinstance(raw_action, str):
+            self._send_json({"ok": False, "error": "action must be 'trip' or 'reset'"}, HTTPStatus.BAD_REQUEST)
+            return
+        action = raw_action.strip().lower()
+        reason = str(body.get("reason") or "").strip()
+        if action == "trip":
+            raw_mode = body.get("mode", "KILL")
+            if not isinstance(raw_mode, str):
+                self._send_json(
+                    {"ok": False, "error": "mode must be 'KILL', 'LOCKDOWN', or 'READ_ONLY'"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+            mode = raw_mode.strip().upper()
+            if mode not in ("KILL", "LOCKDOWN", "READ_ONLY"):
+                self._send_json(
+                    {"ok": False, "error": "Invalid killswitch mode (must be KILL, LOCKDOWN, or READ_ONLY)"},
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+            ks = self.outer.worker.trip_killswitch(
+                mode=mode,
+                reason=reason or "Manual PANIC",
+                actor="studio-ui",
+            )
+            self._send_json({"ok": True, "killswitch": ks})
+            return
+        if action == "reset":
+            ks = self.outer.worker.reset_killswitch(
+                actor="studio-ui",
+                reason=reason or "Cleared via Studio UI",
+            )
+            self._send_json({"ok": True, "killswitch": ks})
+            return
+        self._send_json({"ok": False, "error": "action must be 'trip' or 'reset'"}, HTTPStatus.BAD_REQUEST)
+
+    def _handle_post_quarantine(self, body: dict[str, Any]) -> None:
+        raw_action = body.get("action")
+        if not isinstance(raw_action, str):
+            self._send_json({"ok": False, "error": "action must be 'add' or 'remove'"}, HTTPStatus.BAD_REQUEST)
+            return
+        action = raw_action.strip().lower()
+        if action not in ("add", "remove"):
+            self._send_json({"ok": False, "error": "action must be 'add' or 'remove'"}, HTTPStatus.BAD_REQUEST)
+            return
+        raw_paths = body.get("paths")
+        if (
+            not isinstance(raw_paths, list)
+            or not raw_paths
+            or not all(isinstance(p, str) and p.strip() for p in raw_paths)
+        ):
+            self._send_json(
+                {"ok": False, "error": "paths must be a non-empty list of path strings"},
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        paths = [p.strip() for p in raw_paths]
+        reason = str(body.get("reason") or "")
+        cascade = bool(body.get("cascade", False))
+        res = self.outer.worker.update_quarantine(action, paths, reason=reason, cascade=cascade)
+        self._send_json({"ok": True, "quarantine": res})
+
     def _dispatch_post(self, path: str, body: dict[str, Any]) -> None:
         if path == "/api/sessions":
             self._handle_post_sessions(body)
@@ -447,6 +544,15 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
             return
         if path in ("/api/browser/hide", "/api/browser/minimize"):
             self._send_json(self.outer.worker.hide_browser())
+            return
+        if path == "/api/killswitch":
+            self._handle_post_killswitch(body)
+            return
+        if path == "/api/evidence/clear":
+            self._send_json({"ok": True, "result": self.outer.worker.clear_evidence_cache()})
+            return
+        if path == "/api/audit/quarantine":
+            self._handle_post_quarantine(body)
             return
         self._send_json({"ok": False, "error": "Not found"}, HTTPStatus.NOT_FOUND)
 

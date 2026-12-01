@@ -452,7 +452,13 @@ class ToolsEngine:
         role: str = "executor",
         auto_go_ro: bool = True,
         go_timeout_s: float = 120.0,
+        evidence_gate: Any | None = None,
+        quarantine: Any | None = None,
+        external_killswitch_dir: Path | None = None,
     ) -> None:
+        from neon_studio.pack.audit import PedigreeQuarantine
+        from neon_studio.pack.evidence import EvidenceGate
+
         self.workspace_root = Path(workspace_root).resolve()
         self.state_dir = Path(state_dir).resolve() if state_dir is not None else default_state_dir()
         self.backup_dir = self.state_dir / "backups"
@@ -461,6 +467,13 @@ class ToolsEngine:
         self.role = role.lower()
         self.auto_go_ro = auto_go_ro
         self.go_timeout_s = go_timeout_s
+        self.evidence_gate = (
+            evidence_gate if evidence_gate is not None else EvidenceGate(self.workspace_root, self.state_dir)
+        )
+        self.quarantine = (
+            quarantine if quarantine is not None else PedigreeQuarantine(self.state_dir)
+        )
+        self.external_killswitch_dir = external_killswitch_dir
         self._path_locks_guard = threading.Lock()
         self._path_locks: dict[str, threading.Lock] = {}
         self._idempotency_lock = threading.Lock()
@@ -528,10 +541,38 @@ class ToolsEngine:
         if self.role in ("auditor", "ro", "readonly"):
             raise RolePermissionError(f"Tool {tool!r} is disabled in Read-Only Auditor mode.")
 
-    def _check_mutation_gates(self, tool: str) -> None:
+    def _normalize_quarantine_rel(self, rel_path: str) -> str:
+        raw = str(rel_path or "").strip()
+        if not raw:
+            return ""
+        try:
+            cand = Path(raw)
+            if cand.is_absolute():
+                raw = str(cand.resolve().relative_to(self.workspace_root))
+        except Exception:
+            pass
+        return raw.replace("\\", "/").lstrip("./")
+
+    def _check_mutation_gates(
+        self,
+        tool: str,
+        rel_path: str | None = None,
+        *,
+        extra_paths: list[str] | None = None,
+    ) -> None:
         self._require_executor(tool)
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="write", external_dir=self.external_killswitch_dir)
         self.ledger.check_not_halted()
+        if self.quarantine is not None:
+            for candidate in [rel_path, *(extra_paths or [])]:
+                norm = self._normalize_quarantine_rel(candidate or "")
+                if not norm:
+                    continue
+                is_q, reason = self.quarantine.is_quarantined(norm)
+                if is_q:
+                    from neon_studio.policy import PolicyError
+
+                    raise PolicyError(f"Path {norm} is quarantined by PedigreeQuarantine: {reason}")
 
     def _save_backup(
         self,
@@ -637,7 +678,7 @@ class ToolsEngine:
     # ----------------------------------------------------------------------- Read-Only Tools
 
     def read_file(self, path: str, *, start_line: int = 1, end_line: int = 200) -> dict[str, Any]:
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="read", external_dir=self.external_killswitch_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if resolved.is_dir():
             raise PathJailError(f"Cannot read directory as file: {path!r}")
@@ -660,7 +701,7 @@ class ToolsEngine:
         }
 
     def list_dir(self, path: str = ".", *, max_entries: int = 100) -> dict[str, Any]:
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="read", external_dir=self.external_killswitch_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if not resolved.is_dir():
             raise PathJailError(f"Not a directory: {path!r}")
@@ -687,7 +728,7 @@ class ToolsEngine:
         }
 
     def search_text(self, pattern: str, *, path: str = ".", max_hits: int = 50) -> dict[str, Any]:
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="read", external_dir=self.external_killswitch_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         regex = _compile_safe_search_regex(pattern)
         hits: list[dict[str, Any]] = []
@@ -720,7 +761,7 @@ class ToolsEngine:
         return {"pattern": pattern, "hits": hits, "truncated": False}
 
     def file_sha256(self, path: str) -> dict[str, Any]:
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="read", external_dir=self.external_killswitch_dir)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if not resolved.is_file():
             raise PathJailError(f"Not a regular file: {path!r}")
@@ -740,7 +781,7 @@ class ToolsEngine:
         session_id: str = "",
         turn_id: str = "",
     ) -> dict[str, Any]:
-        self._check_mutation_gates("create_file")
+        self._check_mutation_gates("create_file", rel_path=path)
         assert_no_secrets(content, context=f"create_file:{path}")
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=True)
         if resolved.exists():
@@ -765,7 +806,7 @@ class ToolsEngine:
         )
 
         with self._acquire_path_locks(resolved):
-            self._check_mutation_gates("create_file")
+            self._check_mutation_gates("create_file", rel_path=path)
             resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=True)
             if resolved_after != resolved:
                 raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
@@ -803,7 +844,7 @@ class ToolsEngine:
         session_id: str = "",
         turn_id: str = "",
     ) -> dict[str, Any]:
-        self._check_mutation_gates("patch_file")
+        self._check_mutation_gates("patch_file", rel_path=path)
         assert_no_secrets(new_text, context=f"patch_file:{path}")
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         raw_bytes = resolved.read_bytes()
@@ -837,7 +878,7 @@ class ToolsEngine:
             timeout_s=self.go_timeout_s,
         )
         with self._acquire_path_locks(resolved):
-            self._check_mutation_gates("patch_file")
+            self._check_mutation_gates("patch_file", rel_path=path)
             resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
             if resolved_after != resolved:
                 raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
@@ -877,7 +918,7 @@ class ToolsEngine:
         session_id: str = "",
         turn_id: str = "",
     ) -> dict[str, Any]:
-        self._check_mutation_gates("write_file")
+        self._check_mutation_gates("write_file", rel_path=path)
         assert_no_secrets(content, context=f"write_file:{path}")
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=True)
         existed = resolved.exists()
@@ -916,7 +957,7 @@ class ToolsEngine:
         )
         data = content.encode("utf-8")
         with self._acquire_path_locks(resolved):
-            self._check_mutation_gates("write_file")
+            self._check_mutation_gates("write_file", rel_path=path)
             resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=not existed)
             if resolved_after != resolved:
                 raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
@@ -960,7 +1001,7 @@ class ToolsEngine:
         turn_id: str = "",
     ) -> dict[str, Any]:
         """Real atomic file deletion with CAS check, GO approval, .bak backup, and 1-click rollback."""
-        self._check_mutation_gates("delete_file")
+        self._check_mutation_gates("delete_file", rel_path=path)
         resolved = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
         if resolved.is_dir():
             raise PathJailError(f"Refusing to delete directory via delete_file: {path!r}")
@@ -980,7 +1021,7 @@ class ToolsEngine:
             timeout_s=self.go_timeout_s,
         )
         with self._acquire_path_locks(resolved):
-            self._check_mutation_gates("delete_file")
+            self._check_mutation_gates("delete_file", rel_path=path)
             resolved_after = resolve_workspace_path(path, self.workspace_root, allow_missing=False)
             if resolved_after != resolved or resolved_after.is_dir():
                 raise PathJailError(f"Path target changed while awaiting GO approval: {path!r}")
@@ -1018,7 +1059,7 @@ class ToolsEngine:
         turn_id: str = "",
     ) -> dict[str, Any]:
         """First-class workspace file rename with path jail, CAS, GO approval, .bak backup, and P0 ledger."""
-        self._check_mutation_gates("rename_file")
+        self._check_mutation_gates("rename_file", rel_path=src_path, extra_paths=[dst_path])
         src = resolve_workspace_path(src_path, self.workspace_root, allow_missing=False)
         dst = resolve_workspace_path(dst_path, self.workspace_root, allow_missing=True)
         if src.is_dir():
@@ -1045,7 +1086,7 @@ class ToolsEngine:
             timeout_s=self.go_timeout_s,
         )
         with self._acquire_path_locks(src, dst):
-            self._check_mutation_gates("rename_file")
+            self._check_mutation_gates("rename_file", rel_path=src_path, extra_paths=[dst_path])
             src_after = resolve_workspace_path(src_path, self.workspace_root, allow_missing=False)
             dst_after = resolve_workspace_path(dst_path, self.workspace_root, allow_missing=True)
             if src_after != src or dst_after != dst or src_after.is_dir():
@@ -1086,7 +1127,7 @@ class ToolsEngine:
         turn_id: str = "",
     ) -> dict[str, Any]:
         """Cross-platform shell execution with ro/mutating/denied policy and secret scrubbing before truncation."""
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="read", external_dir=self.external_killswitch_dir)
         classification = classify_shell_command(command)
         if classification == "denied":
             raise CommandPolicyError(f"Shell command denied by security policy: {redact_secrets(command)!r}")
@@ -1106,7 +1147,11 @@ class ToolsEngine:
                 timeout_s=self.go_timeout_s,
             )
             go_id = go["go_id"]
-            check_killswitch(self.state_dir)
+            check_killswitch(
+                self.state_dir,
+                action="write" if classification == "mutating" else "read",
+                external_dir=self.external_killswitch_dir,
+            )
             if classification == "mutating":
                 self.ledger.check_not_halted()
 
@@ -1147,6 +1192,102 @@ class ToolsEngine:
             "go_id": go_id,
         }
 
+    @staticmethod
+    def _is_safe_evidence_argv(argv: list[str]) -> bool:
+        """Allowlist safe read-only / test / lint / typecheck argv commands (zero shell metacharacters)."""
+        if not argv:
+            return False
+        forbidden_chars = set(";|&><`$\n\r\x00")
+        for tok in argv:
+            if not isinstance(tok, str) or not tok or any(ch in forbidden_chars for ch in tok):
+                return False
+            if ".." in tok.replace("\\", "/").split("/"):
+                return False
+        prog = Path(argv[0]).name.lower()
+        if prog.endswith(".exe"):
+            prog = prog[:-4]
+        if prog in ("pytest", "ruff", "mypy", "flake8", "pyright", "vitest", "jest", "eslint", "tsc"):
+            return True
+        if prog in ("python", "python3", "py") or prog.startswith("python3."):
+            if len(argv) >= 3 and argv[1] == "-m" and argv[2].lower() in {
+                "pytest",
+                "unittest",
+                "ruff",
+                "mypy",
+                "flake8",
+                "py_compile",
+                "compileall",
+            }:
+                return True
+            if len(argv) == 2 and argv[1] in ("--version", "-V"):
+                return True
+            return False
+        if prog in ("npm", "pnpm", "yarn") and len(argv) >= 2 and argv[1].lower() in {"test", "run"}:
+            return True
+        if prog == "cargo" and len(argv) >= 2 and argv[1].lower() in {"test", "check", "clippy"}:
+            return True
+        if prog == "go" and len(argv) >= 2 and argv[1].lower() in {"test", "vet"}:
+            return True
+        return False
+
+    def run_evidence(
+        self,
+        command: str | list[str],
+        *,
+        paths: list[str] | None = None,
+        force: bool = False,
+        timeout_s: int = 120,
+        session_id: str = "",
+        turn_id: str = "",
+    ) -> dict[str, Any]:
+        """Run a validated RO/test verification command through EvidenceGate with cached-PASS reuse."""
+        import shlex as _shlex
+        from neon_studio.pack.audit import redact_failtail
+
+        check_killswitch(self.state_dir, action="read", external_dir=self.external_killswitch_dir)
+
+        if isinstance(command, list):
+            if not command or not all(isinstance(tok, str) and tok.strip() for tok in command):
+                raise CommandPolicyError("Evidence command list must be a non-empty list of strings.")
+            argv = [str(tok) for tok in command]
+            cmd_str = _shlex.join(argv)
+        elif isinstance(command, str):
+            cmd_str = command.strip()
+            if not cmd_str:
+                raise CommandPolicyError("Evidence command must not be empty.")
+            try:
+                argv = _shlex.split(cmd_str, posix=(os.name != "nt"))
+            except ValueError as exc:
+                raise CommandPolicyError(f"Malformed evidence command: {exc}") from exc
+        else:
+            raise CommandPolicyError(f"Unsupported command type: {type(command).__name__}")
+
+        classification = classify_shell_command(cmd_str)
+        if classification == "denied":
+            raise CommandPolicyError(f"Evidence command denied by security policy: {redact_secrets(cmd_str)!r}")
+        if classification != "ro" and not self._is_safe_evidence_argv(argv):
+            raise CommandPolicyError(
+                f"Evidence command must be read-only or an allowlisted test/lint runner: {redact_secrets(cmd_str)!r}"
+            )
+
+        safe_paths: list[str] | None = None
+        if paths is not None:
+            safe_paths = []
+            for p in paths:
+                resolved = resolve_workspace_path(str(p), self.workspace_root, allow_missing=True)
+                safe_paths.append(str(resolved.relative_to(self.workspace_root)).replace("\\", "/"))
+
+        rec = self.evidence_gate.run_evidence(
+            argv,
+            paths=safe_paths,
+            force=bool(force),
+            timeout_s=max(1.0, min(float(timeout_s), 300.0)),
+        )
+        out = dict(rec)
+        if out.get("failtail"):
+            out["failtail"] = redact_failtail(str(out["failtail"]))
+        return out
+
     # ----------------------------------------------------------------------- Unified Dispatch
 
     def execute_tool_call(
@@ -1161,8 +1302,13 @@ class ToolsEngine:
         args = call.get("args") or {}
         p_sha = str(call.get("payload_sha256") or payload_sha256({"id": call_id, "tool": tool, "args": args}))
 
+        ks_action = (
+            "read"
+            if tool in ("read_file", "list_dir", "search_text", "file_sha256", "run_evidence", "run_shell")
+            else "write"
+        )
         try:
-            check_killswitch(self.state_dir)
+            check_killswitch(self.state_dir, action=ks_action, external_dir=self.external_killswitch_dir)
         except Exception as exc:
             return {
                 "id": call_id,
@@ -1218,6 +1364,8 @@ class ToolsEngine:
                 res = self.rename_file(session_id=session_id, turn_id=turn_id, **norm_args)
             elif tool == "run_shell":
                 res = self.run_shell(session_id=session_id, turn_id=turn_id, **args)
+            elif tool == "run_evidence":
+                res = self.run_evidence(session_id=session_id, turn_id=turn_id, **args)
             else:
                 raise ValueError(f"Unknown tool: {tool!r}")
             out = {"id": call_id, "ok": True, "role": self.role, "tool": tool, "result": res}

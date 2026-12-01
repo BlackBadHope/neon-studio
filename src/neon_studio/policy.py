@@ -466,32 +466,82 @@ def redact_secrets(text: str) -> str:
 
 # --------------------------------------------------------------------------- Optional User Killswitch
 
-def check_killswitch(state_dir: Path | None = None) -> dict[str, Any]:
-    """Check optional ~/.neon-studio/killswitch.json.
+def check_killswitch(
+    state_dir: Path | None = None,
+    *,
+    action: str = "write",
+    external_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Check 4-level fail-closed killswitch across local killswitch.json and external ~/.agent-killswitch/state.json.
 
     Default absent = allowed.
-    Fail-closed ONLY if the file exists and is explicitly triggered or malformed.
+    Delegates to pack.killswitch.KillswitchManager (lazy import to avoid circularity).
+    External ~/.agent-killswitch/state.json is checked when external_dir is explicitly provided
+    or when state_dir is None (default runtime), unless NEON_STUDIO_IGNORE_EXTERNAL_KILLSWITCH=1.
     """
+    from neon_studio.pack.killswitch import KillswitchManager
+
     base = Path(state_dir) if state_dir is not None else default_state_dir()
-    ks_path = base / "killswitch.json"
-    if not ks_path.exists():
-        return {"halted": False, "source": "absent", "path": str(ks_path)}
+    ignore_ext = os.environ.get("NEON_STUDIO_IGNORE_EXTERNAL_KILLSWITCH", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if ignore_ext:
+        eff_external_dir: Path | None = base / ".no-external-killswitch"
+    elif external_dir is not None:
+        eff_external_dir = Path(external_dir)
+    elif state_dir is None:
+        eff_external_dir = None
+    else:
+        # Isolated explicit state_dir (e.g. unit tests using tmp_path) avoids host ~/.agent-killswitch pollution
+        eff_external_dir = base / ".no-external-killswitch"
+
+    mgr = KillswitchManager(state_dir=base, external_dir=eff_external_dir)
+    st = mgr.status()
+
+    # Preserve legacy {"active": true} compatibility in local killswitch.json
+    local_src = st["sources"]["local"]
+    if local_src["exists"] and not local_src["corrupt"] and st["posture"] == "OPEN":
+        try:
+            raw_data = json.loads(mgr.local_path.read_text(encoding="utf-8-sig"))
+            if isinstance(raw_data, dict) and raw_data.get("active") is True:
+                reason = str(raw_data.get("reason") or "Triggered by user killswitch.json")
+                raise KillswitchHalted(f"Killswitch ACTIVE ({mgr.local_path}): {reason}")
+        except KillswitchHalted:
+            raise
+        except Exception as exc:
+            raise KillswitchHalted(
+                f"Killswitch file {mgr.local_path} is malformed ({exc}); halting fail-closed."
+            ) from exc
 
     try:
-        raw = ks_path.read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except Exception as exc:
-        raise KillswitchHalted(f"Killswitch file {ks_path} is malformed ({exc}); halting fail-closed.") from exc
+        mgr.check_action(action=action)
+    except KillswitchHalted as exc:
+        any_corrupt = any(
+            bool(src.get("corrupt")) for src in st.get("sources", {}).values() if isinstance(src, dict)
+        )
+        if any_corrupt and "malformed" not in str(exc).lower():
+            raise KillswitchHalted(f"Killswitch file is malformed: {exc}") from exc
+        raise
 
-    if not isinstance(data, dict):
-        raise KillswitchHalted(f"Killswitch file {ks_path} must be a JSON object; halting fail-closed.")
+    ext_src = st["sources"]["external"]
+    cloud_src = st["sources"]["cloud_cache"]
+    if not local_src["exists"] and not ext_src["exists"] and not cloud_src["exists"]:
+        source = "absent"
+    elif local_src["exists"]:
+        source = str(mgr.local_path)
+    elif ext_src["exists"]:
+        source = str(mgr.external_path)
+    else:
+        source = str(mgr.cloud_cache_path)
 
-    is_halted = bool(data.get("halted") or data.get("enabled") or data.get("active"))
-    if is_halted:
-        reason = str(data.get("reason") or "Triggered by user killswitch.json")
-        raise KillswitchHalted(f"Killswitch ACTIVE ({ks_path}): {reason}")
-
-    return {"halted": False, "source": str(ks_path), "path": str(ks_path)}
+    return {
+        **st,
+        "halted": False,
+        "source": source,
+        "path": str(mgr.local_path),
+    }
 
 
 # --------------------------------------------------------------------------- Cross-Platform Shell Classifier

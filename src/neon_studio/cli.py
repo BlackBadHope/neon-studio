@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import atexit
 import importlib.util
+import inspect
 import json
+import os
 import re
 import signal
 import socket
@@ -19,8 +21,20 @@ from typing import Any, Sequence
 from urllib.parse import urlparse
 
 from neon_studio import __version__
+from neon_studio.drivers.base import detect_available_backends
 from neon_studio.ledger import P0AuditLedger
-from neon_studio.policy import KillswitchHalted, check_killswitch, default_state_dir, hidden_subprocess_kwargs
+from neon_studio.mcp_server import NeonMCPServer
+from neon_studio.pack.audit import (
+    PedigreeQuarantine,
+    lint_policy_rules,
+    redact_failtail,
+    run_t0_audit,
+)
+from neon_studio.pack.consensus import SwarmHeartbeat, evaluate_consensus
+from neon_studio.pack.evidence import EvidenceGate
+from neon_studio.pack.forensics import analyze_paths, analyze_turns, format_forensics_markdown
+from neon_studio.pack.killswitch import KillswitchManager
+from neon_studio.policy import KillswitchHalted, default_state_dir, hidden_subprocess_kwargs
 from neon_studio.server import NeonStudioServer
 from neon_studio.worker import NeonStudioWorker, audit_chrome_sandbox, detect_browser_executable
 
@@ -64,6 +78,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
     parser.add_argument("--profile-dir", default=None, help="Override isolated Chromium profile directory")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "api", "cli", "web"),
+        default="auto",
+        help="Gemini backend driver: auto, api, cli, or web (default: auto)",
+    )
+    parser.add_argument(
+        "--model",
+        default="gemini-4-neon",
+        help="Default Gemini model (default: gemini-4-neon)",
+    )
 
     sub = parser.add_subparsers(dest="command")
 
@@ -93,28 +118,79 @@ def build_parser() -> argparse.ArgumentParser:
     sw.add_argument("--reasoning", default="high", help="Reasoning effort: low, medium, high (default: high)")
     sw.add_argument("--json", action="store_true", dest="as_json", help="Output JSON response")
 
+    ks = sub.add_parser("killswitch", help="Manage 4-level fail-closed killswitch and agent hooks")
+    ks.add_argument("ks_action", choices=("status", "trip", "reset", "check", "install-hooks"))
+    ks.add_argument("--mode", default="KILL", help="Posture for trip (OPEN, READ_ONLY, LOCKDOWN, KILL)")
+    ks.add_argument("--reason", default="", help="Reason for trip or reset")
+    ks.add_argument("--targets", nargs="*", default=None, help="Hook targets (gemini-cli, claude, codex, cursor)")
+    ks.add_argument("--dry-run", action="store_true", help="Preview hook installation without writing files")
+    ks.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
+    ks.add_argument("--json", action="store_true", dest="as_json", help="Output JSON report")
+
+    fr = sub.add_parser("forensics", help="Analyze token usage, cache hits, and cost from JSONL transcripts")
+    fr.add_argument("paths", nargs="*", help="JSONL transcript paths (defaults to state_dir/tokenhealth.jsonl)")
+    fr.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
+    fr.add_argument("--json", action="store_true", dest="as_json", help="Output JSON report")
+    fr.add_argument("--md", action="store_true", dest="as_md", help="Output Markdown report")
+
+    ev = sub.add_parser("evidence", help="Run or inspect deterministic workspace-fingerprinted Evidence Gate")
+    ev.add_argument("ev_action", choices=("run", "status", "clear"))
+    ev.add_argument("ev_command", nargs=argparse.REMAINDER, help="Command to execute for 'run'")
+    ev.add_argument("--root", "--workspace", dest="root", default=".", help="Workspace root")
+    ev.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
+    ev.add_argument("--force", action="store_true", help="Bypass cached PASS and force re-run")
+    ev.add_argument("--json", action="store_true", dest="as_json", help="Output JSON report")
+
+    co = sub.add_parser("consensus", help="Evaluate orthogonal consensus or zero-LLM swarm heartbeat")
+    co.add_argument("co_action", choices=("evaluate", "heartbeat"))
+    co.add_argument("--input", default="-", help="JSON input file path or '-' for stdin")
+    co.add_argument("--json", action="store_true", dest="as_json", help="Output JSON report")
+
+    au = sub.add_parser("audit", help="Run T0 corridor audit, policy linter, pedigree quarantine, or failtail redactor")
+    au.add_argument("au_action", choices=("t0", "lint", "pedigree", "redact"))
+    au.add_argument("--root", "--workspace", dest="root", default=".", help="Workspace root")
+    au.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
+    au.add_argument("--target", default="", help="Target file/path for lint, pedigree, or redact")
+    au.add_argument("--json", action="store_true", dest="as_json", help="Output JSON report")
+
+    mcp_p = sub.add_parser("mcp", help="Run zero-dependency JSON-RPC 2.0 stdio MCP server")
+    mcp_p.add_argument("--root", "--workspace", dest="root", default=".", help="Workspace root")
+    mcp_p.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
+
     return parser
 
 
 def run_doctor(*, root: Path, state_dir: Path, profile_dir: Path | None = None) -> dict[str, Any]:
     py_ok = sys.version_info >= (3, 10)
-    pw_ok = importlib.util.find_spec("playwright") is not None
+    backends = detect_available_backends()
+    pw_ok = bool(backends.get("web", {}).get("playwright_installed", False))
     browser = detect_browser_executable()
     eff_profile = profile_dir.resolve() if profile_dir is not None else (state_dir / "chrome-profile")
     sandbox = audit_chrome_sandbox(eff_profile)
     ledger = P0AuditLedger(state_dir=state_dir)
     ledger_check = ledger.verify_chain()
-    try:
-        ks = check_killswitch(state_dir)
-    except KillswitchHalted as exc:
-        ks = {"halted": True, "error": str(exc)}
+    ks = KillswitchManager(state_dir=state_dir).status()
+    ks.setdefault("halted", ks.get("posture", "OPEN") != "OPEN")
+    evidence_status = EvidenceGate(workspace_root=root, state_dir=state_dir).status(limit=5)
+    cloud_witness = {
+        "configured": bool(
+            (os.environ.get("NEON_CLOUD_URL") or "").strip()
+            and (os.environ.get("NEON_CLOUD_API_KEY") or "").strip()
+        ),
+        "opt_in": True,
+        "tier": "Pro/Team opt-in",
+    }
 
-    overall_ok = py_ok and pw_ok and sandbox["ok"] and ledger_check["ok"] and not ks.get("halted")
+    overall_ok = py_ok and sandbox["ok"] and ledger_check["ok"] and not ks.get("halted")
     return {
         "ok": overall_ok,
         "version": __version__,
         "python": {"ok": py_ok, "version": sys.version.split()[0]},
-        "playwright": {"ok": pw_ok},
+        "backends": backends,
+        "api_key_present": bool(backends.get("api", {}).get("has_api_key", False)),
+        "genai_sdk": bool(backends.get("api", {}).get("sdk_installed", False)),
+        "gemini_cli": backends.get("cli", {}),
+        "playwright": {"ok": pw_ok, "optional": True, "extra": "web"},
         "browser": {"detected": browser is not None, "path": browser or ""},
         "ghost_mode_supported": sys.platform == "win32",
         "sandbox": sandbox,
@@ -122,7 +198,9 @@ def run_doctor(*, root: Path, state_dir: Path, profile_dir: Path | None = None) 
         "state_dir": str(state_dir.resolve()),
         "profile_dir": str(eff_profile),
         "killswitch": ks,
+        "evidence": evidence_status,
         "ledger": ledger_check,
+        "cloud_witness": cloud_witness,
     }
 
 
@@ -290,6 +368,133 @@ def _run_swarm_cli(args: argparse.Namespace) -> int:
     return 0 if data.get("ok") else 1
 
 
+def _run_killswitch_cli(args: argparse.Namespace, state_dir: Path) -> int:
+    mgr = KillswitchManager(state_dir=state_dir)
+    act = args.ks_action
+    if act == "status":
+        res: Any = mgr.status()
+        rc = 0
+    elif act == "trip":
+        res = mgr.trip(mode=args.mode, reason=args.reason or "Tripped via CLI", actor="cli")
+        rc = 0
+    elif act == "reset":
+        res = mgr.reset(actor="cli", reason=args.reason or "Cleared via CLI")
+        rc = 0
+    elif act == "check":
+        try:
+            res = mgr.check_action("write")
+            rc = 0 if res.get("allowed", True) else 2
+        except KillswitchHalted as exc:
+            res = {"ok": False, "allowed": False, "halted": True, "error": str(exc)}
+            rc = 2
+    else:  # install-hooks
+        raw_targets = args.targets or ["gemini-cli", "claude", "codex", "cursor"]
+        targets: list[str] = []
+        for item in raw_targets:
+            targets.extend(part.strip() for part in str(item).split(",") if part.strip())
+        res = mgr.install_hooks(targets=targets, dry_run=bool(args.dry_run))
+        rc = 0
+
+    if args.as_json:
+        print(json.dumps(res, indent=2))
+    elif isinstance(res, dict):
+        print(f"Killswitch [{act}]: posture={res.get('posture', 'UNKNOWN')} halted={res.get('halted', False)}")
+    else:
+        for entry in res:
+            print(f"Hook [{entry.get('target')}]: {entry.get('status')} -> {entry.get('path')}")
+    return rc
+
+
+def _run_forensics_cli(args: argparse.Namespace, state_dir: Path) -> int:
+    if args.paths:
+        report = analyze_paths([Path(p).expanduser() for p in args.paths])
+    else:
+        default_log = state_dir / "tokenhealth.jsonl"
+        report = analyze_paths([default_log]) if default_log.is_file() else analyze_turns([])
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_forensics_markdown(report))
+    return 0
+
+
+def _run_evidence_cli(args: argparse.Namespace, state_dir: Path) -> int:
+    gate = EvidenceGate(workspace_root=Path(args.root), state_dir=state_dir)
+    act = args.ev_action
+    if act == "status":
+        res = gate.status()
+        rc = 0
+    elif act == "clear":
+        res = gate.clear()
+        rc = 0
+    else:  # run
+        cmd = [c for c in (args.ev_command or []) if c != "--"]
+        if not cmd:
+            print("Error: evidence run requires a command", file=sys.stderr)
+            return 2
+        res = gate.run_evidence(cmd, force=bool(args.force))
+        rc = 0 if res.get("passed") else int(res.get("returncode") or 1)
+    if args.as_json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(json.dumps(res, indent=2))
+    return rc
+
+
+def _run_consensus_cli(args: argparse.Namespace) -> int:
+    if args.input == "-":
+        raw = sys.stdin.read()
+    else:
+        raw = Path(args.input).expanduser().read_text(encoding="utf-8")
+    data = json.loads(raw) if raw.strip() else {}
+    if args.co_action == "evaluate":
+        obs = data.get("observations", data) if isinstance(data, dict) else data
+        res = evaluate_consensus(obs if isinstance(obs, list) else [])
+    else:
+        evts = data.get("events", data) if isinstance(data, dict) else data
+        res = SwarmHeartbeat().evaluate_swarm_state(evts if isinstance(evts, list) else [])
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+def _run_audit_cli(args: argparse.Namespace, state_dir: Path) -> int:
+    act = args.au_action
+    ws = Path(args.root).expanduser().resolve()
+    if act == "t0":
+        res = run_t0_audit(workspace_root=ws, state_dir=state_dir)
+        rc = 0 if res.get("corridor_open", False) else 1
+    elif act == "lint":
+        rules: list[dict[str, Any]] = []
+        if args.target:
+            raw = json.loads(Path(args.target).expanduser().read_text(encoding="utf-8"))
+            rules = raw.get("rules", raw) if isinstance(raw, dict) else list(raw)
+        res = lint_policy_rules(rules)
+        rc = 0 if res.get("ok") else 1
+    elif act == "pedigree":
+        pq = PedigreeQuarantine(state_dir=state_dir)
+        res = pq.list_quarantined()
+        if args.target:
+            q_flag, q_reason = pq.is_quarantined(args.target)
+            res["target"] = args.target
+            res["quarantined"] = q_flag
+            res["reason"] = q_reason
+        rc = 0
+    else:  # redact
+        if args.target and args.target != "-":
+            txt = Path(args.target).expanduser().read_text(encoding="utf-8")
+        else:
+            txt = sys.stdin.read()
+        redacted = redact_failtail(txt)
+        if args.as_json:
+            res = {"ok": True, "redacted": redacted}
+        else:
+            print(redacted)
+            return 0
+        rc = 0
+    print(json.dumps(res, indent=2))
+    return rc
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     eff_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
@@ -309,14 +514,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"Neon Studio Doctor v{report['version']}")
             print(f"  Python >=3.10 : {'PASS' if report['python']['ok'] else 'FAIL'} ({report['python']['version']})")
-            print(f"  Playwright   : {'PASS' if report['playwright']['ok'] else 'FAIL'}")
-            print(f"  Browser      : {report['browser']['path'] or 'not found (Playwright chromium fallback)'}")
+            print(f"  Gemini API   : {'CONFIGURED' if report['api_key_present'] else 'not set'} (SDK={'yes' if report['genai_sdk'] else 'urllib REST'})")
+            cli_info = report.get("gemini_cli") or {}
+            print(f"  Gemini CLI   : {'FOUND' if cli_info.get('available') else 'not found'}")
+            print(f"  Playwright   : {'PASS' if report['playwright']['ok'] else 'OPTIONAL [web] (not installed)'}")
+            print(f"  Browser      : {report['browser']['path'] or 'not found (optional)'}")
             print(
                 f"  Ghost Mode   : {'supported (Windows)' if report['ghost_mode_supported'] else 'not supported (normal desktop window)'}"
             )
             print(f"  Sandbox      : {'PASS' if report['sandbox']['ok'] else 'FAIL'} ({report['sandbox']['platform']})")
-            print(f"  Killswitch   : {'HALTED' if report['killswitch'].get('halted') else 'OK (clear)'}")
+            print(f"  Killswitch   : {report['killswitch'].get('posture', 'OPEN')} (halted={report['killswitch'].get('halted')})")
+            print(f"  Evidence Gate: {report['evidence'].get('total_entries', 0)} cached records")
             print(f"  P0 Ledger    : {'PASS' if report['ledger']['ok'] else 'FAIL'} ({report['ledger']['count']} events)")
+            cw = report.get("cloud_witness") or {}
+            print(f"  Cloud Witness: {'configured' if cw.get('configured') else 'disabled'} ({cw.get('tier', 'Pro/Team opt-in')})")
             print(f"  Workspace    : {report['workspace_root']}")
         return 0 if report["ok"] else 1
 
@@ -334,6 +545,24 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "swarm":
         return _run_swarm_cli(args)
+
+    if args.command == "killswitch":
+        return _run_killswitch_cli(args, state_dir)
+
+    if args.command == "forensics":
+        return _run_forensics_cli(args, state_dir)
+
+    if args.command == "evidence":
+        return _run_evidence_cli(args, state_dir)
+
+    if args.command == "consensus":
+        return _run_consensus_cli(args)
+
+    if args.command == "audit":
+        return _run_audit_cli(args, state_dir)
+
+    if args.command == "mcp":
+        return NeonMCPServer(workspace_root=Path(args.root), state_dir=state_dir).serve_stdio()
 
     workspace_root = Path(args.root).expanduser().resolve()
     if not workspace_root.exists():
@@ -359,17 +588,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not port_explicit:
             target_port = _pick_free_port(target_port + 1)
 
-    if not args.skip_browser_install:
+    if not args.skip_browser_install and args.backend == "web":
         _ensure_browser_installed_if_needed()
 
     role = "auditor" if args.ro else "executor"
-    worker = NeonStudioWorker(
-        workspace_root=workspace_root,
-        state_dir=state_dir,
-        profile_dir=profile_dir,
-        max_parallel=args.max_parallel,
-        default_role=role,
-    )
+    worker_kwargs: dict[str, Any] = {
+        "workspace_root": workspace_root,
+        "state_dir": state_dir,
+        "profile_dir": profile_dir,
+        "max_parallel": args.max_parallel,
+        "default_role": role,
+    }
+    init_params = inspect.signature(NeonStudioWorker.__init__).parameters
+    if "backend" in init_params:
+        worker_kwargs["backend"] = args.backend
+    if "default_model" in init_params:
+        worker_kwargs["default_model"] = args.model
+    worker = NeonStudioWorker(**worker_kwargs)
     server = NeonStudioServer(worker, host="127.0.0.1", port=target_port)
 
     stop_event = threading.Event()

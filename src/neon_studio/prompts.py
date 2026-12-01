@@ -25,12 +25,13 @@ When all tool calls are complete (or when no tools are needed), answer the user 
 """
 
 EXECUTOR_TOOLS_DOC = """Available Workspace Tools (Executor + Self-Auditor):
-- Read-Only:
+- Read-Only & Evidence:
   - read_file(path, start_line=1, end_line=200)
   - list_dir(path=".", max_entries=100)
   - search_text(pattern, path=".", max_hits=50)
   - file_sha256(path)
-- Mutating (GO-gated, atomic CAS, automatic .bak backup, P0 ledger logged):
+  - run_evidence(command, paths=None, force=False)  # digest-bound cached-PASS verification & secret-redacted failtail
+- Mutating (GO-gated, atomic CAS, PedigreeQuarantine-checked, automatic .bak backup, P0 ledger logged):
   - create_file(path, content)
   - patch_file(path, old_text, new_text, expected_sha256)
   - write_file(path, content, expected_sha256=None)
@@ -44,6 +45,7 @@ AUDITOR_TOOLS_DOC = """Available Workspace Tools (Read-Only Auditor — mutation
 - list_dir(path=".", max_entries=100)
 - search_text(pattern, path=".", max_hits=50)
 - file_sha256(path)
+- run_evidence(command, paths=None, force=False)  # digest-bound cached-PASS test/check verification
 - run_shell(command, timeout_s=30)  # strictly read-only commands only
 """
 
@@ -69,7 +71,7 @@ def build_auditor_prompt(workspace_root: Path | str, *, studio_mode: bool = Fals
     rule_4 = (
         "4. Present your findings clearly in GitHub-Flavored Markdown backed by concrete disk evidence.\n\n"
         if studio_mode
-        else "4. Conclude with a `gemini-final` block containing `verdict`: `PASS` or `FAIL` and concrete evidence.\n\n"
+        else "4. Conclude with explicit `EVIDENCE: <file/test refs>` and `VERDICT: PASS` or `VERDICT: VETO` (and a `gemini-final` block).\n\n"
     )
     return (
         f"You are Neon Studio Independent Read-Only Auditor inspecting workspace: {workspace_root}\n"
@@ -123,6 +125,7 @@ def build_swarm_stage2_auditor_prompt(
         f"{build_auditor_prompt(workspace_root, studio_mode=False)}\n\n"
         f"Swarm Objective:\n{goal}\n\n"
         f"Stage 1 Executor Report:\n{executor_summary}\n\n"
-        "Independently verify all modified files, SHA-256 digests, edge cases, and test results. "
-        "Emit `VERDICT: PASS` or `VERDICT: FAIL` in `gemini-final`."
+        "Independently verify all modified files, SHA-256 digests, edge cases, and test results using read-only tools and `run_evidence`. "
+        "Cite verified file paths and test evidence with an `EVIDENCE: ...` line, and end with an explicit "
+        "`VERDICT: PASS` or `VERDICT: VETO` line (also reflected in `gemini-final`)."
     )

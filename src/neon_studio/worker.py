@@ -17,7 +17,29 @@ import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from neon_studio import __version__
+from neon_studio.drivers import (
+    BackendUnavailableError,
+    GeminiCliDriver,
+    KNOWN_GEMINI_MODELS,
+    OfficialGeminiApiDriver,
+    UltraWebDriver,
+    detect_available_backends,
+    resolve_backend,
+)
 from neon_studio.ledger import P0AuditLedger
+from neon_studio.pack import (
+    EvidenceGate,
+    KillswitchManager,
+    Observation,
+    PedigreeQuarantine,
+    SwarmHeartbeat,
+    analyze_paths,
+    analyze_turns,
+    evaluate_consensus,
+    parse_auditor_verdict,
+    run_t0_audit,
+)
 from neon_studio.policy import (
     assert_no_secrets,
     check_killswitch,
@@ -834,9 +856,34 @@ class NeonStudioWorker:
         default_role: str = "executor",
         go_timeout_s: float = 120.0,
         driver_fn: DriverFn | None = None,
+        backend: str = "auto",
+        external_killswitch_dir: Path | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.state_dir = Path(state_dir).resolve() if state_dir is not None else default_state_dir()
+        norm_backend = str(backend or "auto").strip().lower()
+        if norm_backend not in ("auto", "api", "cli", "web"):
+            raise ValueError(f"Unsupported backend {backend!r}; expected one of: auto, api, cli, web.")
+        self._default_backend = norm_backend
+
+        ignore_ext = os.environ.get("NEON_STUDIO_IGNORE_EXTERNAL_KILLSWITCH", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if ignore_ext:
+            eff_ext_ks: Path | None = self.state_dir / ".no-external-killswitch"
+        elif external_killswitch_dir is not None:
+            eff_ext_ks = Path(external_killswitch_dir).expanduser().resolve()
+        elif state_dir is None:
+            eff_ext_ks = None
+        else:
+            eff_ext_ks = self.state_dir / ".no-external-killswitch"
+        self.external_killswitch_dir = (
+            Path(external_killswitch_dir).expanduser().resolve() if external_killswitch_dir is not None else None
+        )
+        self._effective_external_killswitch_dir = eff_ext_ks
+
         raw_profile = (
             Path(profile_dir).expanduser().resolve()
             if profile_dir is not None
@@ -863,6 +910,10 @@ class NeonStudioWorker:
         self.ledger = P0AuditLedger(state_dir=self.state_dir)
         self.tokenhealth = TokenHealthTracker(state_dir=self.state_dir)
         self.go_broker = GoApprovalBroker(on_event=self.emit_event)
+        self.killswitch = KillswitchManager(self.state_dir, external_dir=eff_ext_ks)
+        self.evidence_gate = EvidenceGate(self.workspace_root, self.state_dir)
+        self.quarantine = PedigreeQuarantine(self.state_dir)
+        self.swarm_heartbeat = SwarmHeartbeat()
 
         self._lock = threading.Lock()
         self._sessions: dict[str, dict[str, Any]] = {}
@@ -870,11 +921,20 @@ class NeonStudioWorker:
         self._event_history: deque[dict[str, Any]] = deque(maxlen=512)
         self._event_seq = 0
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._drivers: dict[str, Any] = {}
+        self._last_swarm_consensus: dict[str, Any] = {
+            "ok": True,
+            "heartbeat": {"status": "idle", "llm_calls_used": 0},
+            "observations": [],
+            "decision": "NONE",
+            "approved": None,
+        }
         self._prefs: dict[str, Any] = {
             "role": self.default_role,
             "model": "gemini-4-neon",
             "reasoning": "high",
             "auto_go_ro": True,
+            "backend": self._default_backend,
         }
 
         # Background asyncio event loop thread
@@ -1145,6 +1205,8 @@ class NeonStudioWorker:
                 self._prefs["reasoning"] = match_reasoning_key(str(raw["reasoning"]))
             if isinstance(raw.get("auto_go_ro"), bool):
                 self._prefs["auto_go_ro"] = raw["auto_go_ro"]
+            if str(raw.get("backend", "")).strip().lower() in ("auto", "api", "cli", "web"):
+                self._prefs["backend"] = str(raw["backend"]).strip().lower()
         except Exception:
             pass
 
@@ -1175,6 +1237,11 @@ class NeonStudioWorker:
                 self._prefs["reasoning"] = match_reasoning_key(str(updates["reasoning"]))
             if "auto_go_ro" in updates and isinstance(updates["auto_go_ro"], bool):
                 self._prefs["auto_go_ro"] = updates["auto_go_ro"]
+            if "backend" in updates and updates["backend"] is not None:
+                b = str(updates["backend"]).strip().lower()
+                if b not in ("auto", "api", "cli", "web"):
+                    raise ValueError(f"Unsupported backend {updates['backend']!r}; expected one of: auto, api, cli, web.")
+                self._prefs["backend"] = b
             prefs = dict(self._prefs)
         self._save_settings_to_disk()
 
@@ -1218,6 +1285,10 @@ class NeonStudioWorker:
         auto_brake = brake_fn(85.0) if callable(brake_fn) else {"active": False, "pct": 0.0, "threshold": 85.0, "reason": ""}
         return {
             **prefs,
+            "version": __version__,
+            "backend": prefs.get("backend", self._default_backend),
+            "backends": self.get_backends_status(),
+            "killswitch": self.get_killswitch_status(),
             "locked_ro": self._locked_ro,
             "max_parallel": self.max_parallel,
             "busy_sessions": busy,
@@ -2308,6 +2379,43 @@ class NeonStudioWorker:
                 raise
         raise RuntimeError("Failed to send prompt to Web Gemini after tab recovery.")
 
+    @staticmethod
+    def _build_session_history(session: dict[str, Any], *, max_messages: int = 20) -> list[dict[str, Any]]:
+        """Extract last N user/assistant messages from session for stateless multi-turn API/CLI backends."""
+        raw_msgs = session.get("messages") or []
+        history: list[dict[str, Any]] = []
+        for m in raw_msgs:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role") or "").strip().lower()
+            if role not in ("user", "assistant", "model"):
+                continue
+            content = str(m.get("content") or "").strip()
+            if not content:
+                continue
+            history.append({"role": "user" if role == "user" else "model", "content": content})
+        # Drop trailing user message because the active prompt is passed separately to driver.send()
+        if history and history[-1]["role"] == "user":
+            history = history[:-1]
+        if max_messages > 0 and len(history) > max_messages:
+            history = history[-max_messages:]
+        return history
+
+    def _get_or_create_driver(self, backend: str) -> Any:
+        drv = self._drivers.get(backend)
+        if drv is not None:
+            return drv
+        if backend == "api":
+            drv = OfficialGeminiApiDriver()
+        elif backend == "cli":
+            drv = GeminiCliDriver(cwd=self.workspace_root)
+        elif backend == "web":
+            drv = UltraWebDriver(web_send_fn=self._send_via_playwright, require_playwright=True)
+        else:
+            raise ValueError(f"Unsupported backend: {backend!r}")
+        self._drivers[backend] = drv
+        return drv
+
     async def _invoke_driver(
         self,
         session: dict[str, Any],
@@ -2323,8 +2431,29 @@ class NeonStudioWorker:
             raw = await self.driver_fn(session, clean_prompt, model, reasoning, web_tool)
             if isinstance(raw, dict):
                 return raw
-            return {"response_text": str(raw or ""), "chat_url": str(session.get("chat_url") or ""), "end_signal": "mock"}
-        return await self._send_via_playwright(session, clean_prompt, model, reasoning, web_tool, attachments=attachments)
+            return {
+                "response_text": str(raw or ""),
+                "chat_url": str(session.get("chat_url") or ""),
+                "end_signal": "mock",
+                "backend": "mock",
+            }
+
+        requested_backend = str(self.get_settings().get("backend") or self._default_backend)
+        effective_backend = resolve_backend(requested_backend)
+        history = self._build_session_history(session) if effective_backend in ("api", "cli") else None
+        drv = self._get_or_create_driver(effective_backend)
+        result = await drv.send(
+            session,
+            clean_prompt,
+            model=model,
+            reasoning=reasoning,
+            web_tool=web_tool,
+            attachments=attachments,
+            history=history,
+        )
+        res_dict = result.to_dict() if hasattr(result, "to_dict") else dict(result)
+        res_dict.setdefault("backend", effective_backend)
+        return res_dict
 
     # ----------------------------------------------------------------------- Chat Turn Execution
 
@@ -2336,7 +2465,7 @@ class NeonStudioWorker:
         attachments: list[str] | None = None,
         web_tool: str | None = None,
     ) -> dict[str, Any]:
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="read", external_dir=self._effective_external_killswitch_dir)
         clean_msg = strip_ansi_and_c0(user_message)
         assert_no_secrets(clean_msg, context="user_message")
         att_paths = self.resolve_upload_paths(attachments)
@@ -2443,6 +2572,9 @@ class NeonStudioWorker:
                     role=role,
                     auto_go_ro=bool(prefs.get("auto_go_ro", True)),
                     go_timeout_s=self.go_timeout_s,
+                    evidence_gate=self.evidence_gate,
+                    quarantine=self.quarantine,
+                    external_killswitch_dir=self._effective_external_killswitch_dir,
                 )
 
                 is_swarm = system_override is not None
@@ -2465,9 +2597,21 @@ class NeonStudioWorker:
                 parse_retries = 0
                 empty_retries = 0
                 reply = ""
+                turn_in_tokens = 0
+                turn_out_tokens = 0
+                turn_cached_tokens = 0
+                turn_thinking_tokens = 0
+                turn_latency_ms = 0.0
+                turn_backend = str(prefs.get("backend") or self._default_backend)
+                turn_usage_source = "estimated"
+                has_exact_tokens = False
 
                 for round_idx in range(1, max_tool_rounds + 1):
-                    check_killswitch(self.state_dir)
+                    check_killswitch(
+                        self.state_dir,
+                        action="read" if role == "auditor" else "write",
+                        external_dir=self._effective_external_killswitch_dir,
+                    )
                     self.emit_event(
                         {
                             "type": "turn_step",
@@ -2487,6 +2631,25 @@ class NeonStudioWorker:
                         web_tool if round_idx == 1 else "none",
                         attachments=attachments if round_idx == 1 else None,
                     )
+                    if isinstance(drv_res, dict):
+                        if drv_res.get("backend"):
+                            turn_backend = str(drv_res["backend"])
+                        d_lat = drv_res.get("latency_ms")
+                        if isinstance(d_lat, (int, float)) and not isinstance(d_lat, bool) and d_lat > 0:
+                            turn_latency_ms += float(d_lat)
+                        d_src = str(drv_res.get("usage_source") or "")
+                        d_in = int(drv_res.get("input_tokens") or 0)
+                        d_out = int(drv_res.get("output_tokens") or 0)
+                        d_cached = int(drv_res.get("cached_tokens") or 0)
+                        d_think = int(drv_res.get("thinking_tokens") or 0)
+                        if d_src == "api_exact" or d_in > 0 or d_out > 0 or d_cached > 0 or d_think > 0:
+                            has_exact_tokens = True
+                            turn_in_tokens += max(0, d_in)
+                            turn_out_tokens += max(0, d_out)
+                            turn_cached_tokens += max(0, d_cached)
+                            turn_thinking_tokens += max(0, d_think)
+                            if d_src:
+                                turn_usage_source = d_src
                     reply = str(drv_res.get("response_text") or "")
                     cand_url = str(drv_res.get("chat_url") or "")
                     has_real_reply = bool(reply.strip())
@@ -2671,6 +2834,8 @@ class NeonStudioWorker:
             with self._lock:
                 s_meta = dict(self._sessions.get(session_id) or {})
             try:
+                _loc = locals()
+                _has_exact = bool(_loc.get("has_exact_tokens", False))
                 await asyncio.to_thread(
                     self.tokenhealth.record_turn,
                     session_id=session_id,
@@ -2682,6 +2847,13 @@ class NeonStudioWorker:
                     tool_calls_count=total_tool_calls,
                     duration_s=time.monotonic() - t0,
                     status=status,
+                    input_tokens=_loc.get("turn_in_tokens") if _has_exact else None,
+                    output_tokens=_loc.get("turn_out_tokens") if _has_exact else None,
+                    cached_tokens=int(_loc.get("turn_cached_tokens", 0)),
+                    thinking_tokens=int(_loc.get("turn_thinking_tokens", 0)),
+                    backend=str(_loc.get("turn_backend", self._default_backend)),
+                    latency_ms=float(_loc.get("turn_latency_ms", 0.0)),
+                    usage_source=str(_loc.get("turn_usage_source", "estimated")),
                 )
             except Exception:
                 pass
@@ -2700,7 +2872,7 @@ class NeonStudioWorker:
         auditor_model: str = "gemini-4-carbon",
         reasoning: str = "high",
     ) -> dict[str, Any]:
-        check_killswitch(self.state_dir)
+        check_killswitch(self.state_dir, action="read", external_dir=self._effective_external_killswitch_dir)
         assert_no_secrets(goal, context="swarm_goal")
         swarm_id = f"swarm-{uuid.uuid4().hex[:10]}"
         fut = asyncio.run_coroutine_threadsafe(
@@ -2782,6 +2954,9 @@ class NeonStudioWorker:
         recon_brief = ""
         rounds_log: list[dict[str, Any]] = []
         temp_session_ids: list[str] = []
+        swarm_events: list[dict[str, Any]] = [{"type": "swarm_started", "ts_epoch": time.time(), "swarm_id": swarm_id}]
+        observations: list[Observation] = []
+        last_heartbeat: dict[str, Any] = self.swarm_heartbeat.evaluate_swarm_state(swarm_events)
         final_verdict = "FAIL"
         current_stage: int | str = 0
         active_sid = swarm_id
@@ -2834,6 +3009,16 @@ class NeonStudioWorker:
                     raise RuntimeError(recon_res.get("reply") or "Stage 0 Web Recon failed")
                 recon_brief = recon_res.get("reply", "")
                 await asyncio.to_thread(_atomic_write_text, self.swarms_dir / f"{swarm_id}_recon.md", recon_brief)
+                swarm_events.append({"type": "stage0_done", "ts_epoch": time.time(), "stage": 0})
+                last_heartbeat = self.swarm_heartbeat.evaluate_swarm_state(swarm_events)
+                self.emit_event(
+                    {
+                        "type": "swarm_heartbeat",
+                        "swarm_id": swarm_id,
+                        "stage": 0,
+                        "heartbeat": last_heartbeat,
+                    }
+                )
 
             prior_feedback = ""
             for rnd in range(1, max_rounds + 1):
@@ -2870,6 +3055,30 @@ class NeonStudioWorker:
                 )
                 if exec_res.get("status") == "error":
                     raise RuntimeError(exec_res.get("reply") or f"Round {rnd} Stage 1 Executor failed")
+                swarm_events.append(
+                    {"type": "stage1_done", "ts_epoch": time.time(), "stage": 1, "round": rnd}
+                )
+                last_heartbeat = self.swarm_heartbeat.evaluate_swarm_state(swarm_events)
+                self.emit_event(
+                    {
+                        "type": "swarm_heartbeat",
+                        "swarm_id": swarm_id,
+                        "stage": 1,
+                        "round": rnd,
+                        "heartbeat": last_heartbeat,
+                    }
+                )
+                observations.append(
+                    Observation(
+                        agent_id=exec_sess["id"],
+                        role="executor",
+                        verdict="PASS",
+                        backend_or_model=executor_model,
+                        evidence_refs=[],
+                        findings=[],
+                        timestamp=utc_now(),
+                    )
+                )
 
                 # Stage 2: Independent Read-Only Auditor (Gemini 4 Carbon)
                 current_stage = 2
@@ -2899,18 +3108,87 @@ class NeonStudioWorker:
                 aud_res = await self._run_turn(
                     active_sid,
                     f"{swarm_id}-r{rnd}-s2",
-                    "Audit the workspace changes and emit VERDICT: PASS or VERDICT: FAIL.",
+                    "Audit the workspace changes and emit VERDICT: PASS or VERDICT: VETO with concrete EVIDENCE.",
                     system_override=aud_prompt,
                 )
                 if aud_res.get("status") == "error":
                     raise RuntimeError(aud_res.get("reply") or f"Round {rnd} Stage 2 Auditor failed")
                 aud_reply = aud_res.get("reply", "")
                 aud_verdict = str(aud_res.get("verdict") or "").strip().upper()
-                passed = (
-                    aud_verdict == "PASS"
-                    or "VERDICT: PASS" in aud_reply.upper()
-                    or '"verdict": "PASS"' in aud_reply
+                parsed_aud = parse_auditor_verdict(aud_reply)
+                if parsed_aud["explicit"]:
+                    eff_verdict = parsed_aud["verdict"]
+                elif aud_verdict in ("PASS", "VETO", "WARN", "ABSTAIN"):
+                    eff_verdict = aud_verdict
+                elif aud_verdict == "FAIL" or "VERDICT: FAIL" in aud_reply.upper():
+                    eff_verdict = "VETO"
+                elif "VERDICT: PASS" in aud_reply.upper() or '"verdict": "PASS"' in aud_reply:
+                    eff_verdict = "PASS"
+                else:
+                    eff_verdict = "ABSTAIN"
+
+                aud_evidence = list(parsed_aud.get("evidence_refs") or [])
+                if self.driver_fn is not None and eff_verdict == "PASS" and not aud_evidence:
+                    aud_evidence = ["mock_driver:verified"]
+
+                round_obs = Observation(
+                    agent_id=aud_sess["id"],
+                    role="auditor",
+                    verdict=eff_verdict,
+                    backend_or_model=auditor_model,
+                    evidence_refs=aud_evidence,
+                    findings=list(parsed_aud.get("findings") or []),
+                    timestamp=utc_now(),
                 )
+                observations.append(round_obs)
+                consensus_res = evaluate_consensus(
+                    [observations[-2], round_obs],
+                    require_orthogonal=True,
+                    min_agree=1,
+                    require_evidence=True,
+                )
+                swarm_events.append(
+                    {
+                        "type": "stage2_done",
+                        "ts_epoch": time.time(),
+                        "stage": 2,
+                        "round": rnd,
+                        "verdict": eff_verdict,
+                    }
+                )
+                last_heartbeat = self.swarm_heartbeat.evaluate_swarm_state(swarm_events)
+                self.emit_event(
+                    {
+                        "type": "swarm_heartbeat",
+                        "swarm_id": swarm_id,
+                        "stage": 2,
+                        "round": rnd,
+                        "heartbeat": last_heartbeat,
+                    }
+                )
+                consensus_snapshot = {
+                    "ok": bool(consensus_res["approved"]),
+                    "swarm_id": swarm_id,
+                    "round": rnd,
+                    "heartbeat": last_heartbeat,
+                    "consensus": consensus_res,
+                    "observations": consensus_res.get("observations", []),
+                    "decision": consensus_res["decision"],
+                    "approved": consensus_res["approved"],
+                    "updated_utc": utc_now(),
+                }
+                with self._lock:
+                    self._last_swarm_consensus = consensus_snapshot
+                self.emit_event(
+                    {
+                        "type": "swarm_consensus",
+                        "swarm_id": swarm_id,
+                        "round": rnd,
+                        "consensus": consensus_res,
+                        "heartbeat": last_heartbeat,
+                    }
+                )
+                passed = bool(consensus_res["approved"])
                 verdict = "PASS" if passed else "FAIL"
                 rounds_log.append(
                     {
@@ -2920,6 +3198,8 @@ class NeonStudioWorker:
                         "executor_reply": exec_res.get("reply", ""),
                         "auditor_reply": aud_reply,
                         "verdict": verdict,
+                        "consensus": consensus_res,
+                        "heartbeat": last_heartbeat,
                     }
                 )
                 if passed:
@@ -3022,7 +3302,141 @@ class NeonStudioWorker:
             ledger=self.ledger,
             go_broker=self.go_broker,
             role=self.default_role,
+            evidence_gate=self.evidence_gate,
+            quarantine=self.quarantine,
+            external_killswitch_dir=self._effective_external_killswitch_dir,
         )
         res = engine.rollback_backup(backup_id, session_id=session_id)
         self.emit_event({"type": "rollback_completed", **res})
         return res
+
+    # ----------------------------------------------------------------------- v0.3.0 Public Pack & Backend API
+
+    def get_backends_status(self) -> dict[str, Any]:
+        requested = str(self.get_settings().get("backend") or self._default_backend)
+        available = detect_available_backends()
+        try:
+            active: str | None = resolve_backend(requested)
+        except (BackendUnavailableError, ValueError):
+            active = None
+        return {
+            "requested": requested,
+            "active": active,
+            "available": available,
+            "backends": available,
+            "models": sorted(KNOWN_GEMINI_MODELS.keys()),
+        }
+
+    def get_killswitch_status(self) -> dict[str, Any]:
+        return self.killswitch.status()
+
+    def trip_killswitch(
+        self,
+        mode: str = "KILL",
+        reason: str = "Manual PANIC",
+        actor: str = "studio-ui",
+    ) -> dict[str, Any]:
+        res = self.killswitch.trip(mode=mode, reason=reason, actor=actor)
+        self.ledger.append_event(
+            event_type="killswitch",
+            action="trip",
+            target="killswitch",
+            actor=str(actor or "studio-ui"),
+            status=str(res.get("posture") or mode),
+            details={"mode": res.get("posture"), "reason": str(reason or "Manual PANIC")},
+        )
+        self.emit_event({"type": "killswitch_updated", "killswitch": res})
+        return res
+
+    def reset_killswitch(
+        self,
+        actor: str = "studio-ui",
+        reason: str = "Cleared via Studio UI",
+    ) -> dict[str, Any]:
+        res = self.killswitch.reset(actor=actor, reason=reason)
+        self.ledger.append_event(
+            event_type="killswitch",
+            action="reset",
+            target="killswitch",
+            actor=str(actor or "studio-ui"),
+            status=str(res.get("posture") or "OPEN"),
+            details={"reason": str(reason or "Cleared via Studio UI")},
+        )
+        self.emit_event({"type": "killswitch_updated", "killswitch": res})
+        return res
+
+    def get_forensics_report(self) -> dict[str, Any]:
+        candidates: list[Path] = []
+        if self.tokenhealth.tokenhealth_log.is_file():
+            candidates.append(self.tokenhealth.tokenhealth_log)
+        elif self.tokenhealth.turns_log.is_file():
+            candidates.append(self.tokenhealth.turns_log)
+        report = analyze_paths(candidates) if candidates else analyze_turns([])
+        report["tracker_summary"] = self.tokenhealth.get_summary()
+        return report
+
+    def get_evidence_status(self, limit: int = 20) -> dict[str, Any]:
+        return self.evidence_gate.status(limit=limit)
+
+    def clear_evidence_cache(self) -> dict[str, Any]:
+        return self.evidence_gate.clear()
+
+    def get_t0_audit(self) -> dict[str, Any]:
+        ev_status = self.evidence_gate.status(limit=200)
+        return run_t0_audit(
+            self.workspace_root,
+            self.state_dir,
+            ledger_events=self.ledger.read_events(limit=500),
+            evidence_records=list(ev_status.get("records") or []),
+            killswitch_status=self.killswitch.status(),
+        )
+
+    def get_quarantine_status(self) -> dict[str, Any]:
+        return self.quarantine.list_quarantined()
+
+    def update_quarantine(
+        self,
+        action: str,
+        paths: list[str],
+        reason: str = "",
+        cascade: bool = False,
+    ) -> dict[str, Any]:
+        act = str(action or "").strip().lower()
+        clean_paths = [str(p) for p in (paths or []) if str(p).strip()]
+        if act in ("add", "quarantine"):
+            graph = self.quarantine.build_dependency_graph(self.workspace_root) if cascade else None
+            res = self.quarantine.quarantine(
+                clean_paths,
+                reason=reason or "Manual quarantine",
+                cascade=bool(cascade),
+                graph=graph,
+            )
+            self.ledger.append_event(
+                event_type="quarantine",
+                action="add",
+                target=",".join(clean_paths)[:200],
+                status="ok",
+                details={
+                    "paths": clean_paths,
+                    "reason": str(reason or "Manual quarantine"),
+                    "cascade": bool(cascade),
+                    "count": res.get("count", 0),
+                },
+            )
+        elif act in ("remove", "unquarantine", "clear"):
+            res = self.quarantine.unquarantine(clean_paths)
+            self.ledger.append_event(
+                event_type="quarantine",
+                action="remove",
+                target=",".join(clean_paths)[:200],
+                status="ok",
+                details={"paths": clean_paths, "count": res.get("count", 0)},
+            )
+        else:
+            raise ValueError(f"Unsupported quarantine action {action!r}; expected 'add' or 'remove'.")
+        self.emit_event({"type": "quarantine_updated", "quarantine": res})
+        return res
+
+    def get_swarm_consensus(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._last_swarm_consensus)

@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neon-studio"
-version = "0.2.0"
-description = "Local fail-closed AI coding studio connecting your Web Gemini Ultra / Gemini 4 Neon session directly to local repositories with CAS edits, rollback, P0 audit ledger, and 3-stage Web Swarm."
+version = "0.3.0"
+description = "Unified local-first Gemini Harness Pack: Official Gemini API/CLI default + optional Web Ultra Ghost Chrome, with built-in Killswitch, Token Forensics, Evidence Gate, Swarm Consensus, Uroboros T0 Audit, and P0 audit ledger."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [
   { name = "BlackBadHope / Integrity Harness" }
 ]
-keywords = ["gemini", "ai-coding", "playwright", "local-first", "security", "audit-log", "swarm"]
+keywords = ["gemini", "ai-coding", "harness", "local-first", "security", "audit-log", "swarm"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
@@ -27,11 +27,20 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Topic :: Software Development :: Quality Assurance",
 ]
-dependencies = [
-  "playwright>=1.45.0",
-]
+dependencies = []
 
 [project.optional-dependencies]
+core = []
+api = [
+  "google-genai>=1.0.0",
+]
+web = [
+  "playwright>=1.45.0",
+]
+pack = [
+  "google-genai>=1.0.0",
+  "playwright>=1.45.0",
+]
 dev = [
   "pytest>=8.0.0",
 ]
@@ -49,6 +58,7 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+include = ["neon_studio*"]
 
 [tool.setuptools.package-data]
 neon_studio = ["static/*"]

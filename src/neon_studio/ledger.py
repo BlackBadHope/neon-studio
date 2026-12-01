@@ -18,6 +18,7 @@ from neon_studio.policy import P0HaltError, default_state_dir, redact_secrets, u
 
 GENESIS_HASH = "0" * 64
 DEFAULT_CLOUD_WITNESS_URL = "https://integrityharness.dev/api/v1/witness/notarize"
+DEFAULT_CLOUD_WITNESS_V2_URL = "https://integrityharness.dev/api/v2/witness/notarize"
 
 
 def _canonical_json(obj: dict[str, Any]) -> str:
@@ -110,6 +111,7 @@ class P0AuditLedger:
         state_dir: Path | str | None = None,
         cloud_url: str | None = None,
         api_key: str | None = None,
+        witness_api_version: str | None = None,
     ) -> None:
         base = Path(state_dir) if state_dir is not None else default_state_dir()
         self.state_dir = base
@@ -127,6 +129,22 @@ class P0AuditLedger:
         self.api_key = (
             api_key if api_key is not None else os.environ.get("INTEGRITY_API_KEY", "").strip()
         )
+        self.witness_api_version = self._resolve_witness_api_version(witness_api_version, self.cloud_url)
+
+    @staticmethod
+    def _resolve_witness_api_version(explicit: str | None, cloud_url: str) -> str:
+        if explicit is not None and str(explicit).strip():
+            norm = str(explicit).strip().lower()
+            if norm in ("v1", "1"):
+                return "v1"
+            if norm in ("v2", "2"):
+                return "v2"
+            raise ValueError(f"Unsupported witness_api_version {explicit!r}; expected 'v1' or 'v2'.")
+        if cloud_url:
+            path = urllib.parse.urlparse(cloud_url).path.lower()
+            if "/api/v2/" in path or path.endswith("/api/v2"):
+                return "v2"
+        return "v1"
 
     @property
     def cloud_witness_enabled(self) -> bool:
@@ -282,16 +300,32 @@ class P0AuditLedger:
 
     def _notarize_cloud_witness(self, record: dict[str, Any]) -> dict[str, Any]:
         """Send ONLY cryptographic hash metadata (never file contents) to opt-in HTTPS Cloud Witness."""
-        url = _validate_https_url(self.cloud_url or DEFAULT_CLOUD_WITNESS_URL)
-        body = json.dumps(
-            {
+        default_url = (
+            DEFAULT_CLOUD_WITNESS_V2_URL if self.witness_api_version == "v2" else DEFAULT_CLOUD_WITNESS_URL
+        )
+        url = _validate_https_url(self.cloud_url or default_url)
+        if self.witness_api_version == "v2":
+            payload: dict[str, Any] = {
+                "schema_version": "integrity-witness/v2",
+                "client": f"neon-studio/{__version__}",
+                "seq": record["seq"],
+                "ts_utc": record["ts_utc"],
+                "event_type": record["event_type"],
+                "prev_hash": record["prev_hash"],
+                "entry_hash": record["entry_hash"],
+                "before_sha256": record.get("before_sha256", ""),
+                "after_sha256": record.get("after_sha256", ""),
+                "status": record.get("status", ""),
+            }
+        else:
+            payload = {
                 "seq": record["seq"],
                 "ts_utc": record["ts_utc"],
                 "event_type": record["event_type"],
                 "prev_hash": record["prev_hash"],
                 "entry_hash": record["entry_hash"],
             }
-        ).encode("utf-8")
+        body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=body,
@@ -299,14 +333,19 @@ class P0AuditLedger:
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "User-Agent": f"neon-studio/{__version__}",
+                "X-Integrity-Witness-Version": self.witness_api_version,
             },
             method="POST",
         )
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
-                return {"ok": 200 <= resp.status < 300, "status": resp.status}
+                return {
+                    "ok": 200 <= resp.status < 300,
+                    "status": resp.status,
+                    "api_version": self.witness_api_version,
+                }
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": str(exc), "api_version": self.witness_api_version}
 
     def read_events(self, *, limit: int = 100) -> list[dict[str, Any]]:
         """Read the most recent ledger events."""
