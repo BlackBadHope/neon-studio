@@ -80,6 +80,7 @@ neon-studio doctor
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/demo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/demo-light.svg">
     <img src="docs/assets/demo-light.svg" alt="Neon Studio verified neon-studio doctor and killswitch status terminal output" width="100%">
   </picture>
 </p>
@@ -91,6 +92,7 @@ neon-studio doctor
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
     <img src="docs/assets/architecture-light.svg" alt="Neon Studio five-stage fail-closed Gemini harness and CAS patch architecture diagram" width="100%">
   </picture>
 </p>

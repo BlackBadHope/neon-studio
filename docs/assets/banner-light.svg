@@ -1,66 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 340" width="1280" height="340" role="img" aria-labelledby="title desc">
-  <title id="title">Neon Studio v0.3.0 — Unified Fail-Closed Local Gemini Harness Pack</title>
-  <desc id="desc">Signature Integrity Harness banner for neon-studio featuring the 4-Arc Integrity Crest, multi-stage cross-review prism and CAS patch rail centerpiece, and verified runtime specs.</desc>
-  <defs>
-    <linearGradient id="hero" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="55%" stop-color="#F6F9FC"/>
-      <stop offset="100%" stop-color="#F3EEFF"/>
-    </linearGradient>
-    <radialGradient id="crestGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#7C3AED" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#7C3AED" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.05" fill="#CBD5E1" opacity="0.55"/>
-    </pattern>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 180" role="img" aria-label="Neon Studio">
+  <title>Neon Studio</title>
+  <desc>Fail-closed local Gemini coding harness — atomic CAS patches, GO-gates, secret scrubber, and 3-stage cross-review.</desc>
+  <defs><pattern id="dots-banner-light" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#e6ebf1" opacity="0.65"/></pattern></defs>
+  <rect x="0.5" y="0.5" width="1159" height="179" rx="16" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+  <rect x="1" y="1" width="1158" height="178" rx="15" fill="url(#dots-banner-light)"/>
 
-  <rect x="1" y="1" width="1278" height="338" rx="18" fill="url(#hero)" stroke="#D0D7DE" stroke-width="1.2"/>
-  <rect x="2" y="2" width="1276" height="336" rx="17" fill="url(#dots)"/>
+  
+  <g transform="translate(36,44)">
+    <rect width="56" height="56" rx="12" fill="#fbefff" stroke="#d2a8ff" stroke-width="1"/>
+    <polygon points="28.0,10 45,18 45,38 28.0,46 11,38 11,18"
+             fill="none" stroke="#8250df" stroke-width="1.7" stroke-linejoin="round"/>
+    <polyline points="18,29.0 26.0,34.0 40,23.0"
+              fill="none" stroke="#8250df" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="110" y="72" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="26" font-weight="700" letter-spacing="-0.02em" fill="#1f2328">Neon Studio</text>
+  <text x="110" y="98" font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif' font-size="14" fill="#59636e">Fail-closed local Gemini coding harness — atomic CAS patches, GO-gates &amp; 3-stage cross-review.</text>
 
-  <!-- 4-Arc Integrity Crest (cx=146, cy=170) -->
-  <circle cx="146" cy="170" r="112" fill="url(#crestGlow)"/>
-  <circle cx="146" cy="170" r="80" fill="none" stroke="#C0C8DC" stroke-width="1.4" stroke-dasharray="3 5"/>
+  <rect x="110" y="118" width="126" height="24" rx="6" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/><text x="173.0" y="133.9" text-anchor="middle" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="11.5" font-weight="600" fill="#1f2328">Python 3.10+</text>
+  <rect x="244" y="118" width="158" height="24" rx="6" fill="#dafbe1" stroke="#82e596" stroke-width="1"/><text x="323.0" y="133.9" text-anchor="middle" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="11.5" font-weight="600" fill="#1a7f37">127.0.0.1 · 0 telem</text>
+  <rect x="410" y="118" width="122" height="24" rx="6" fill="#fbefff" stroke="#d2a8ff" stroke-width="1"/><text x="471.0" y="133.9" text-anchor="middle" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="11.5" font-weight="600" fill="#8250df">CAS + GO-Gate</text>
 
-  <!-- 4 rounded quarter-arcs (r=68) -->
-  <path d="M 157.8 103.0 A 68 68 0 0 1 213.0 158.2" fill="none" stroke="#58A6FF" stroke-width="11" stroke-linecap="round" opacity="0.88"/>
-  <path d="M 213.0 181.8 A 68 68 0 0 1 157.8 237.0" fill="none" stroke="#F0B429" stroke-width="11" stroke-linecap="round" opacity="0.88"/>
-  <!-- Bottom-Left: Neon Violet (highlighted) -->
-  <path d="M 134.2 237.0 A 68 68 0 0 1 79.0 181.8" fill="none" stroke="#A78BFA" stroke-width="13" stroke-linecap="round"/>
-  <path d="M 79.0 158.2 A 68 68 0 0 1 134.2 103.0" fill="none" stroke="#2DD4A8" stroke-width="11" stroke-linecap="round" opacity="0.9"/>
-
-  <!-- Centerpiece: Multi-stage cross-review prism + CAS patch rail -->
-  <circle cx="146" cy="170" r="46" fill="#FFFFFF" stroke="#C0C8DC" stroke-width="1.2"/>
-  <!-- Cross-review prism triangle -->
-  <polygon points="146,136 175,184 117,184" fill="#EDE9FE" stroke="#7C3AED" stroke-width="2.2" stroke-linejoin="round"/>
-  <!-- 3 refracted review rays -->
-  <line x1="146" y1="136" x2="146" y2="184" stroke="#0891B2" stroke-width="1.5" opacity="0.85"/>
-  <line x1="133" y1="162" x2="173" y2="162" stroke="#0891B2" stroke-width="1.5" opacity="0.7"/>
-  <!-- Atomic CAS patch rail beneath prism -->
-  <line x1="117" y1="197" x2="175" y2="197" stroke="#0891B2" stroke-width="2.2" stroke-linecap="round"/>
-  <circle cx="123" cy="197" r="3.8" fill="#7C3AED"/>
-  <circle cx="146" cy="197" r="4.2" fill="#0891B2"/>
-  <circle cx="169" cy="197" r="3.8" fill="#0D9488"/>
-
-  <!-- Right content column -->
-  <rect x="290" y="54" width="363" height="26" rx="13.0" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1"/>
-  <text x="304" y="71.0" fill="#7C3AED" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">INTEGRITY HARNESS · UNIFIED GEMINI HARNESS PACK</text>
-  <text x="290" y="136" fill="#0F172A" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="46" font-weight="800" letter-spacing="-0.8">neon-studio</text>
-  <rect x="594" y="104" width="117" height="28" rx="14.0" fill="#E0F7FA" stroke="#0891B2" stroke-width="1"/>
-  <text x="608" y="122.2" fill="#0891B2" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">v0.3.0 · MIT</text>
-
-  <text x="290" y="182" fill="#475569" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="500">Fail-closed local harness for Gemini: Official Gemini API / CLI by default (zero ToS risk)</text>
-  <text x="290" y="210" fill="#475569" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="500">+ optional Web Ultra Ghost Chrome, CAS edits, Scoped GO-Gate, and P0 SHA-256 ledger.</text>
-
-  <line x1="290" y1="238" x2="1220" y2="238" stroke="#D8E0EA" stroke-width="1"/>
-  <rect x="290.0" y="258" width="227" height="30" rx="15.0" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-  <circle cx="308.0" cy="273.0" r="3.5" fill="#7C3AED"/>
-  <text x="318.0" y="277.0" fill="#0F172A" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">Python 3.10+ · 0 core deps</text><rect x="527.0" y="258" width="206" height="30" rx="15.0" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-  <circle cx="545.0" cy="273.0" r="3.5" fill="#0D9488"/>
-  <text x="555.0" y="277.0" fill="#0F172A" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">127.0.0.1 · 0 telemetry</text><rect x="743.0" y="258" width="177" height="30" rx="15.0" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-  <circle cx="761.0" cy="273.0" r="3.5" fill="#0891B2"/>
-  <text x="771.0" y="277.0" fill="#0F172A" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">CAS Patch + GO-Gate</text><rect x="930.0" y="258" width="220" height="30" rx="15.0" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-  <circle cx="948.0" cy="273.0" r="3.5" fill="#B45309"/>
-  <text x="958.0" y="277.0" fill="#0F172A" font-family="ui-monospace, 'Cascadia Code', 'JetBrains Mono', 'Fira Code', SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">MIT · Win / Linux / macOS</text>
+  <rect x="816" y="64" width="308" height="52" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+  <text x="836" y="94" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="12.5" font-weight="600" fill="#8250df">$</text>
+  <text x="852" y="94" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="12.5" fill="#1f2328">pip install neon-studio</text>
 </svg>

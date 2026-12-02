@@ -1,13 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="199" height="22" viewBox="0 0 199 22" role="img" aria-labelledby="title desc">
-  <title id="title">python: 3.10+ · 0 core deps</title>
-  <desc id="desc">Status badge showing python is 3.10+ · 0 core deps.</desc>
-  <clipPath id="r"><rect width="199" height="22" rx="5" fill="#fff"/></clipPath>
-  <g clip-path="url(#r)">
-    <rect width="57" height="22" fill="#1E293B"/>
-    <rect x="57" width="142" height="22" fill="#06B6D4"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="214" height="24" viewBox="0 0 214 24" role="img" aria-label="python: 3.10+ · 0 core deps">
+  <title>python: 3.10+ · 0 core deps</title>
+  <clipPath id="r-neon-python"><rect width="214" height="24" rx="6" fill="#fff"/></clipPath>
+  <g clip-path="url(#r-neon-python)">
+    <rect width="60" height="24" fill="#161b22"/>
+    <rect x="60" width="154" height="24" fill="#1c2128"/>
+    <line x1="60" y1="0" x2="60" y2="24" stroke="#30363d" stroke-width="1"/>
   </g>
-  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" text-anchor="middle">
-    <text x="28.5" y="15" fill="#E2E8F0">python</text>
-    <text x="128.0" y="15" fill="#0B0F17">3.10+ · 0 core deps</text>
+  <rect x="0.5" y="0.5" width="213" height="23" rx="5.5" fill="none" stroke="#30363d" stroke-width="1"/>
+  <g font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="11.5" font-weight="600" text-anchor="middle">
+    <text x="30.0" y="16" fill="#9198a1">python</text>
+    <text x="137.0" y="16" fill="#a371f7">3.10+ · 0 core deps</text>
   </g>
 </svg>
