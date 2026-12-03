@@ -206,7 +206,6 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
                 "ledger_ok": bool(chain.get("ok")),
                 "ledger_count": int(chain.get("count") or 0),
                 "killswitch": ks_safe,
-                "ghost_mode_supported": sys.platform == "win32",
             }
         )
 
@@ -302,13 +301,19 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/"):
-            if not self._check_csrf_and_origin(qs=qs, allow_query_token=True):
+            # Only SSE EventSource (/api/events) may pass the token via query string (browser EventSource cannot set custom headers).
+            # Every other endpoint (and all state-changing routes) strictly requires header CSRF auth.
+            allow_qs_token = path == "/api/events"
+            if not self._check_csrf_and_origin(qs=qs, allow_query_token=allow_qs_token):
                 return
             if path == "/api/settings":
                 self._send_json({"ok": True, "settings": self.outer.worker.get_settings()})
                 return
             if path == "/api/events":
                 self._handle_get_events(qs)
+                return
+            if path == "/api/hitl/pending":
+                self._send_json({"ok": True, "pending": self.outer.worker.list_hitl_pending()})
                 return
             if path == "/api/sessions":
                 self._send_json({"ok": True, "sessions": self.outer.worker.list_sessions()})
@@ -414,8 +419,8 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
             goal,
             stage0_tool=str(body.get("stage0_tool") or "none"),
             max_rounds=max_rounds,
-            executor_model=str(body.get("executor_model") or "gemini-4-neon"),
-            auditor_model=str(body.get("auditor_model") or "gemini-4-carbon"),
+            executor_model=str(body.get("executor_model") or "gemini-2.5-pro"),
+            auditor_model=str(body.get("auditor_model") or "gemini-2.5-flash"),
             reasoning=str(body.get("reasoning") or "high"),
         )
         self._send_json(res)
@@ -533,17 +538,19 @@ class NeonRequestHandler(BaseHTTPRequestHandler):
             sid = str(body.get("session_id") or "")
             self._send_json(self.outer.worker.rollback_backup(backup_id, session_id=sid))
             return
-        if path == "/api/usage/refresh":
-            self._send_json({"ok": True, "usage": self.outer.worker.refresh_usage()})
+        if path.startswith("/api/hitl/") and path.endswith("/submit"):
+            turn_id = path.split("/")[3]
+            resp_text = str(body.get("response_text") or "").strip()
+            if not resp_text:
+                self._send_json({"ok": False, "error": "response_text is required"}, HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json(self.outer.worker.submit_hitl_response(turn_id, resp_text))
             return
-        if path == "/api/browser/login":
-            self._send_json(self.outer.worker.open_login_browser(auto_hide_when_signed_in=True))
-            return
-        if path == "/api/browser/show":
-            self._send_json(self.outer.worker.show_browser())
-            return
-        if path in ("/api/browser/hide", "/api/browser/minimize"):
-            self._send_json(self.outer.worker.hide_browser())
+        if path.startswith("/api/hitl/") and path.endswith("/cancel"):
+            turn_id = path.split("/")[3]
+            reason = str(body.get("reason") or "Cancelled via Studio UI")
+            res = self.outer.worker.cancel_hitl_turn(turn_id, reason=reason)
+            self._send_json(res, HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
             return
         if path == "/api/killswitch":
             self._handle_post_killswitch(body)

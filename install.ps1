@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Neon Studio v0.3.0 — 1-Click Windows Installer (Gemini Harness Pack)
+    Neon Studio v0.4.0 — 1-Click Windows Installer (Gemini Harness Pack)
     Usage: irm https://raw.githubusercontent.com/BlackBadHope/neon-studio/main/install.ps1 | iex
 #>
 param(
-    [ValidateSet("core", "api", "web", "pack")]
+    [ValidateSet("core", "api", "pack")]
     [string]$Mode = "api",
     [switch]$DryRun,
     [switch]$NoLaunch,
@@ -81,8 +81,8 @@ function Test-LoopbackPort([int]$Port) {
 $effMode = $Mode
 if (-not $PSBoundParameters.ContainsKey("Mode") -and $env:NEON_STUDIO_MODE) {
     $envMode = $env:NEON_STUDIO_MODE.Trim().ToLowerInvariant()
-    if ($envMode -notin @("core", "api", "web", "pack")) {
-        Write-Host "ERROR: Invalid NEON_STUDIO_MODE '$envMode'. Expected one of: core, api, web, pack." -ForegroundColor Red
+    if ($envMode -notin @("core", "api", "pack")) {
+        Write-Host "ERROR: Invalid NEON_STUDIO_MODE '$envMode'. Expected one of: core, api, pack." -ForegroundColor Red
         return
     }
     $effMode = $envMode
@@ -141,9 +141,8 @@ if (-not $py) {
 }
 Write-Step "Found Python: $($py.Path)"
 
-$sysBrowser = Find-SystemChromium
 if ($isDry) {
-    Write-Step "Dry-run passed: mode=$effMode, home=$neonHome, ref=$effRef, source=$pkgSource, spec=$installSpec, workspace=$defaultWorkspace, systemBrowser=$($sysBrowser -ne $null)"
+    Write-Step "Dry-run passed: mode=$effMode, home=$neonHome, ref=$effRef, source=$pkgSource, spec=$installSpec, workspace=$defaultWorkspace"
     return
 }
 
@@ -164,17 +163,7 @@ if (-not (Test-Path -LiteralPath $venvPy)) {
 Write-Step "Installing Neon Studio ($effMode mode: $installSpec)..."
 & $venvPy -m pip install --upgrade pip --quiet
 & $venvPy -m pip install --upgrade $installSpec
-
-if ($effMode -in @("web", "pack")) {
-    if ($sysBrowser) {
-        Write-Step "Detected system Chromium browser ($sysBrowser) — zero extra browser download needed!"
-    } else {
-        Write-Step "No system Chrome/Edge detected — installing Playwright Chromium..."
-        & $venvPy -m playwright install chromium
-    }
-} else {
-    Write-Step "Mode '$effMode' requires zero browser downloads (skipping Playwright Chromium)."
-}
+Write-Step "Mode '$effMode' installed cleanly (zero browser automation dependencies)."
 
 # Create CLI wrapper in ~/.neon-studio/bin and ensure it is on User PATH
 $cmdWrapper = Join-Path $binDir "neon-studio.cmd"
@@ -261,11 +250,11 @@ if (-not $skipLaunch) {
         Start-Process -FilePath $launchExe -ArgumentList "-m neon_studio --root `"$safeWorkRoot`" --port 18955" -WorkingDirectory $workRoot -WindowStyle Hidden | Out-Null
     }
     Write-Host ""
-    Write-Host "Neon Studio v0.3.0 ($effMode mode) is ready! Your browser will open automatically." -ForegroundColor Green
-    Write-Host "  - Official Gemini API (default): set GEMINI_API_KEY, or use 'gemini' CLI" -ForegroundColor Gray
-    Write-Host "  - Optional Web Ultra Ghost Chrome: re-run with -Mode web (or -Mode pack)" -ForegroundColor Gray
+    Write-Host "Neon Studio v0.4.0 ($effMode mode) is ready! Your browser will open automatically." -ForegroundColor Green
+    Write-Host "  - Official Gemini API (default): set GEMINI_API_KEY, or use official 'gemini' CLI" -ForegroundColor Gray
+    Write-Host "  - Interactive HITL Copy-Paste Bridge: --backend hitl (zero API cost, zero browser automation)" -ForegroundColor Gray
     Write-Host "  - Anytime in any project folder, run: neon-studio" -ForegroundColor Gray
     Write-Host "  - Or double-click 'Neon Studio' on your Desktop (workspace: $defaultWorkspace)!" -ForegroundColor Gray
 } else {
-    Write-Step "Installation complete (v0.3.0, $effMode mode)! Set GEMINI_API_KEY (or use 'gemini' CLI), or re-run with -Mode web for Ghost Chrome. Run 'neon-studio' in any repository to start."
+    Write-Step "Installation complete (v0.4.0, $effMode mode)! Set GEMINI_API_KEY, install '@google/gemini-cli', or use '--backend hitl'. Run 'neon-studio' in any repository to start."
 }

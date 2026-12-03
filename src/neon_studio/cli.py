@@ -1,16 +1,14 @@
-"""cli.py — Zero-friction `neon-studio` CLI (--root/--workspace, --profile-dir, auto-port, reuse-running, swarm, doctor, verify-ledger)."""
+"""cli.py — Zero-friction `neon-studio` CLI (--root/--workspace, auto-port, reuse-running, swarm, doctor, verify-ledger)."""
 from __future__ import annotations
 
 import argparse
 import atexit
-import importlib.util
 import inspect
 import json
 import os
 import re
 import signal
 import socket
-import subprocess
 import sys
 import threading
 import urllib.error
@@ -21,7 +19,7 @@ from typing import Any, Sequence
 from urllib.parse import urlparse
 
 from neon_studio import __version__
-from neon_studio.drivers.base import detect_available_backends
+from neon_studio.drivers.base import DEFAULT_GEMINI_MODEL, detect_available_backends
 from neon_studio.ledger import P0AuditLedger
 from neon_studio.mcp_server import NeonMCPServer
 from neon_studio.pack.audit import (
@@ -34,9 +32,9 @@ from neon_studio.pack.consensus import SwarmHeartbeat, evaluate_consensus
 from neon_studio.pack.evidence import EvidenceGate
 from neon_studio.pack.forensics import analyze_paths, analyze_turns, format_forensics_markdown
 from neon_studio.pack.killswitch import KillswitchManager
-from neon_studio.policy import KillswitchHalted, default_state_dir, hidden_subprocess_kwargs
+from neon_studio.policy import KillswitchHalted, default_state_dir, ensure_utf8_stdio
 from neon_studio.server import NeonStudioServer
-from neon_studio.worker import NeonStudioWorker, audit_chrome_sandbox, detect_browser_executable
+from neon_studio.worker import NeonStudioWorker
 
 
 def _redirect_null_stdio(state_dir: Path) -> None:
@@ -57,7 +55,7 @@ def _redirect_null_stdio(state_dir: Path) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="neon-studio",
-        description="Neon Studio — Local fail-closed AI coding studio for Web Gemini Ultra / Gemini 4 Neon.",
+        description="Neon Studio — 100% Google ToS-compliant local fail-closed AI coding harness (API, CLI, HITL Bridge).",
     )
     parser.add_argument("--version", action="version", version=f"neon-studio {__version__}")
     parser.add_argument(
@@ -68,41 +66,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Workspace repository root (default: current directory)",
     )
     parser.add_argument("--port", type=int, default=18955, help="Loopback HTTP port (default: 18955)")
-    parser.add_argument("--max-parallel", type=int, default=4, help="Max parallel browser tabs (1-4, default: 4)")
+    parser.add_argument("--max-parallel", type=int, default=4, help="Max parallel turns (1-4, default: 4)")
     parser.add_argument("--ro", action="store_true", help="Launch in strict Read-Only Auditor mode")
     parser.add_argument("--no-open", action="store_true", help="Do not auto-open the Web UI in browser")
-    parser.add_argument(
-        "--skip-browser-install",
-        action="store_true",
-        help="Skip automatic Playwright Chromium install check when no system browser is detected",
-    )
     parser.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
-    parser.add_argument("--profile-dir", default=None, help="Override isolated Chromium profile directory")
     parser.add_argument(
         "--backend",
-        choices=("auto", "api", "cli", "web"),
+        choices=("auto", "api", "cli", "hitl"),
         default="auto",
-        help="Gemini backend driver: auto, api, cli, or web (default: auto)",
+        help="Gemini backend driver: auto, api, cli, or hitl (default: auto)",
     )
     parser.add_argument(
         "--model",
-        default="gemini-4-neon",
-        help="Default Gemini model (default: gemini-4-neon)",
+        default=DEFAULT_GEMINI_MODEL,
+        help=f"Default Gemini model (default: {DEFAULT_GEMINI_MODEL})",
     )
 
     sub = parser.add_subparsers(dest="command")
 
-    doc = sub.add_parser("doctor", help="Check Playwright, browser binary, sandbox, killswitch, and ledger health")
+    doc = sub.add_parser("doctor", help="Check Gemini API/CLI/HITL readiness, killswitch, evidence gate, and ledger health")
     doc.add_argument("--root", "--workspace", dest="root", default=".", help="Workspace root to inspect")
     doc.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
-    doc.add_argument("--profile-dir", default=None, help="Override isolated Chromium profile directory")
     doc.add_argument("--json", action="store_true", dest="as_json", help="Output JSON report")
 
     ver = sub.add_parser("verify-ledger", help="Verify SHA-256 hash chain of local P0 audit ledger")
     ver.add_argument("--state-dir", default=None, help="Override ~/.neon-studio state directory")
     ver.add_argument("--json", action="store_true", dest="as_json", help="Output JSON report")
 
-    sw = sub.add_parser("swarm", help="Send a 3-Stage Hybrid Web Swarm task to a running local Neon Studio server")
+    sw = sub.add_parser("swarm", help="Send a 3-Stage Swarm task to a running local Neon Studio server")
     sw.add_argument("goal", nargs="?", default="", help="Swarm task goal / objective")
     sw.add_argument("--url", default="http://127.0.0.1:18955", help="Running local Neon Studio loopback URL")
     sw.add_argument("--token", default="", help="Optional CSRF token (auto-discovered from local UI if omitted)")
@@ -110,11 +101,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--stage0",
         choices=("none", "google_search", "deep_research"),
         default="none",
-        help="Optional Stage 0 Web Recon tool (default: none)",
+        help="Optional Stage 0 Recon mode (default: none)",
     )
     sw.add_argument("--max-rounds", type=int, default=2, help="Max Executor/Auditor rounds (1-4, default: 2)")
-    sw.add_argument("--executor-model", default="gemini-4-neon", help="Stage 1 Executor model (default: gemini-4-neon)")
-    sw.add_argument("--auditor-model", default="gemini-4-carbon", help="Stage 2 RO Auditor model (default: gemini-4-carbon)")
+    sw.add_argument("--executor-model", default=DEFAULT_GEMINI_MODEL, help=f"Stage 1 Executor model (default: {DEFAULT_GEMINI_MODEL})")
+    sw.add_argument("--auditor-model", default="gemini-2.5-flash", help="Stage 2 RO Auditor model (default: gemini-2.5-flash)")
     sw.add_argument("--reasoning", default="high", help="Reasoning effort: low, medium, high (default: high)")
     sw.add_argument("--json", action="store_true", dest="as_json", help="Output JSON response")
 
@@ -160,13 +151,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_doctor(*, root: Path, state_dir: Path, profile_dir: Path | None = None) -> dict[str, Any]:
+def run_doctor(*, root: Path, state_dir: Path) -> dict[str, Any]:
     py_ok = sys.version_info >= (3, 10)
     backends = detect_available_backends()
-    pw_ok = bool(backends.get("web", {}).get("playwright_installed", False))
-    browser = detect_browser_executable()
-    eff_profile = profile_dir.resolve() if profile_dir is not None else (state_dir / "chrome-profile")
-    sandbox = audit_chrome_sandbox(eff_profile)
     ledger = P0AuditLedger(state_dir=state_dir)
     ledger_check = ledger.verify_chain()
     ks = KillswitchManager(state_dir=state_dir).status()
@@ -181,7 +168,7 @@ def run_doctor(*, root: Path, state_dir: Path, profile_dir: Path | None = None) 
         "tier": "Pro/Team opt-in",
     }
 
-    overall_ok = py_ok and sandbox["ok"] and ledger_check["ok"] and not ks.get("halted")
+    overall_ok = py_ok and ledger_check["ok"] and not ks.get("halted")
     return {
         "ok": overall_ok,
         "version": __version__,
@@ -190,13 +177,9 @@ def run_doctor(*, root: Path, state_dir: Path, profile_dir: Path | None = None) 
         "api_key_present": bool(backends.get("api", {}).get("has_api_key", False)),
         "genai_sdk": bool(backends.get("api", {}).get("sdk_installed", False)),
         "gemini_cli": backends.get("cli", {}),
-        "playwright": {"ok": pw_ok, "optional": True, "extra": "web"},
-        "browser": {"detected": browser is not None, "path": browser or ""},
-        "ghost_mode_supported": sys.platform == "win32",
-        "sandbox": sandbox,
+        "hitl_bridge": backends.get("hitl", {"available": True, "mode": "copy_paste_bridge"}),
         "workspace_root": str(root.resolve()),
         "state_dir": str(state_dir.resolve()),
-        "profile_dir": str(eff_profile),
         "killswitch": ks,
         "evidence": evidence_status,
         "ledger": ledger_check,
@@ -235,39 +218,7 @@ def _pick_free_port(preferred: int = 18955) -> int:
     return 0
 
 
-def _ensure_browser_installed_if_needed() -> None:
-    if detect_browser_executable() is not None:
-        return
-    try:
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as pw:
-            exe = Path(pw.chromium.executable_path)
-            if exe.is_file():
-                return
-    except Exception:
-        pass
-    print("No system Chrome/Edge found — installing Playwright Chromium (one-time setup)...")
-    try:
-        subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=False)
-    except Exception:
-        pass
-
-
 def _open_studio_ui(url: str) -> None:
-    browser = detect_browser_executable()
-    if browser:
-        try:
-            subprocess.Popen(
-                [browser, f"--app={url}"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                **hidden_subprocess_kwargs(),
-            )
-            return
-        except Exception:
-            pass
     try:
         webbrowser.open(url)
     except Exception:
@@ -496,19 +447,15 @@ def _run_audit_cli(args: argparse.Namespace, state_dir: Path) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    ensure_utf8_stdio()
     eff_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(eff_argv)
     state_dir = Path(args.state_dir).expanduser().resolve() if getattr(args, "state_dir", None) else default_state_dir()
     _redirect_null_stdio(state_dir)
-    profile_dir = (
-        Path(getattr(args, "profile_dir", None)).expanduser().resolve()
-        if getattr(args, "profile_dir", None)
-        else None
-    )
 
     if args.command == "doctor":
-        report = run_doctor(root=Path(args.root), state_dir=state_dir, profile_dir=profile_dir)
+        report = run_doctor(root=Path(args.root), state_dir=state_dir)
         if args.as_json:
             print(json.dumps(report, indent=2))
         else:
@@ -517,12 +464,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  Gemini API   : {'CONFIGURED' if report['api_key_present'] else 'not set'} (SDK={'yes' if report['genai_sdk'] else 'urllib REST'})")
             cli_info = report.get("gemini_cli") or {}
             print(f"  Gemini CLI   : {'FOUND' if cli_info.get('available') else 'not found'}")
-            print(f"  Playwright   : {'PASS' if report['playwright']['ok'] else 'OPTIONAL [web] (not installed)'}")
-            print(f"  Browser      : {report['browser']['path'] or 'not found (optional)'}")
-            print(
-                f"  Ghost Mode   : {'supported (Windows)' if report['ghost_mode_supported'] else 'not supported (normal desktop window)'}"
-            )
-            print(f"  Sandbox      : {'PASS' if report['sandbox']['ok'] else 'FAIL'} ({report['sandbox']['platform']})")
+            print("  HITL Bridge  : READY (human-in-the-loop copy-paste, zero browser automation)")
             print(f"  Killswitch   : {report['killswitch'].get('posture', 'OPEN')} (halted={report['killswitch'].get('halted')})")
             print(f"  Evidence Gate: {report['evidence'].get('total_entries', 0)} cached records")
             print(f"  P0 Ledger    : {'PASS' if report['ledger']['ok'] else 'FAIL'} ({report['ledger']['count']} events)")
@@ -588,14 +530,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not port_explicit:
             target_port = _pick_free_port(target_port + 1)
 
-    if not args.skip_browser_install and args.backend == "web":
-        _ensure_browser_installed_if_needed()
-
     role = "auditor" if args.ro else "executor"
     worker_kwargs: dict[str, Any] = {
         "workspace_root": workspace_root,
         "state_dir": state_dir,
-        "profile_dir": profile_dir,
         "max_parallel": args.max_parallel,
         "default_role": role,
     }

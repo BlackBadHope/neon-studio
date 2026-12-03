@@ -30,13 +30,10 @@ from neon_studio.pack.forensics import (
 
 
 def test_resolve_pricing_models_and_precedence() -> None:
-    assert resolve_pricing("gemini-4-neon-high") == MODEL_PRICING_PER_1M["gemini-4-neon"]
-    assert resolve_pricing("gemini-4-hydrogen") == MODEL_PRICING_PER_1M["gemini-4-hydrogen"]
-    assert resolve_pricing("gemini-4-carbon") == MODEL_PRICING_PER_1M["gemini-4-carbon"]
-    assert resolve_pricing("gemini-4-argon") == MODEL_PRICING_PER_1M["gemini-4-argon"]
-    assert resolve_pricing("gemini-3.8-flash") == MODEL_PRICING_PER_1M["gemini-3.8-flash"]
-    assert resolve_pricing("gemini-3.7-flash") == MODEL_PRICING_PER_1M["gemini-3.7-flash"]
     assert resolve_pricing("gemini-2.5-pro") == MODEL_PRICING_PER_1M["gemini-2.5-pro"]
+    assert resolve_pricing("gemini-2.0-flash") == MODEL_PRICING_PER_1M["gemini-2.0-flash"]
+    assert resolve_pricing("gemini-pro-latest") == MODEL_PRICING_PER_1M["gemini-pro-latest"]
+    assert resolve_pricing("gemini-flash-latest") == MODEL_PRICING_PER_1M["gemini-flash-latest"]
     # Longest key must win: flash-lite before flash, gpt-4o-mini before gpt-4o
     assert resolve_pricing("gemini-2.5-flash-lite") == MODEL_PRICING_PER_1M["gemini-2.5-flash-lite"]
     assert resolve_pricing("gemini-2.5-flash") == MODEL_PRICING_PER_1M["gemini-2.5-flash"]
@@ -48,14 +45,14 @@ def test_resolve_pricing_models_and_precedence() -> None:
 def test_estimate_turn_cost_includes_cached_and_thinking() -> None:
     turn = TurnUsage(
         turn_index=1,
-        model="gemini-4-neon",
+        model="gemini-2.5-pro",
         input_tokens=1_000_000,
         output_tokens=100_000,
         cached_tokens=1_000_000,
         thinking_tokens=100_000,
     )
-    # 1M * 2.50 + (0.1M + 0.1M) * 15.00 + 1M * 0.25 = 2.50 + 3.00 + 0.25 = 5.75
-    assert estimate_turn_cost(turn) == pytest.approx(5.75, rel=1e-6)
+    # 1M * 1.25 + (0.1M + 0.1M) * 10.00 + 1M * 0.3125 = 1.25 + 2.00 + 0.3125 = 3.5625
+    assert estimate_turn_cost(turn) == pytest.approx(3.5625, rel=1e-6)
 
 
 def test_parse_jsonl_transcript_multi_vendor_and_malformed(tmp_path: Path) -> None:
@@ -66,8 +63,8 @@ def test_parse_jsonl_transcript_multi_vendor_and_malformed(tmp_path: Path) -> No
             {
                 "ts_utc": "2026-12-01T10:00:00Z",
                 "session_id": "sess-1",
-                "model": "gemini-4-hydrogen",
-                "role": "web",
+                "model": "gemini-2.5-flash",
+                "role": "api",
                 "prompt_chars": 4000,
                 "reply_chars": 800,
                 "tool_calls_count": 2,
@@ -139,8 +136,8 @@ def test_parse_jsonl_transcript_multi_vendor_and_malformed(tmp_path: Path) -> No
 def test_parse_session_json_file_and_analyze_paths(tmp_path: Path) -> None:
     session_file = tmp_path / "session_01.json"
     payload = {
-        "session_id": "web-sess-99",
-        "model": "gemini-4-neon",
+        "session_id": "api-sess-99",
+        "model": "gemini-2.5-pro",
         "turns": [
             {
                 "timestamp": "2026-12-01T12:00:00Z",
@@ -171,7 +168,7 @@ def test_parse_session_json_file_and_analyze_paths(tmp_path: Path) -> None:
 
     md = format_forensics_markdown(report)
     assert "# Token Forensics Report" in md
-    assert "gemini-4-neon" in md
+    assert "gemini-2.5-pro" in md
     assert "None detected." in md
 
 
@@ -180,7 +177,7 @@ def test_anomaly_detection_bloat_cache_miss_retry_and_latency() -> None:
         TurnUsage(
             turn_index=i,
             timestamp=f"2026-12-01T10:0{i}:00Z",
-            model="gemini-4-hydrogen",
+            model="gemini-2.5-flash",
             input_tokens=10_000 if i == 1 else 40_000 * i,
             output_tokens=40,
             cached_tokens=500,
@@ -214,14 +211,14 @@ def test_consensus_pass_with_evidence_approved() -> None:
             agent_id="exec-1",
             role="executor",
             verdict="PASS",
-            backend_or_model="gemini-4-neon",
+            backend_or_model="gemini-2.5-pro",
             evidence_refs=["src/neon_studio/pack/forensics.py"],
         ),
         Observation(
             agent_id="qa-1",
             role="auditor",
             verdict="PASS",
-            backend_or_model="gemini-4-hydrogen",
+            backend_or_model="gemini-2.5-flash",
             evidence_refs=["tests/test_pack_intel.py:1-120"],
         ),
     ]
@@ -239,7 +236,7 @@ def test_consensus_pass_without_evidence_rejected() -> None:
             agent_id="qa-1",
             role="auditor",
             verdict="PASS",
-            backend_or_model="gemini-4-hydrogen",
+            backend_or_model="gemini-2.5-flash",
             evidence_refs=[],
         )
     ]
@@ -256,7 +253,7 @@ def test_consensus_veto_overrides_pass_fail_closed() -> None:
             "agent_id": "qa-1",
             "role": "auditor",
             "verdict": "PASS",
-            "backend_or_model": "gemini-4-hydrogen",
+            "backend_or_model": "gemini-2.5-flash",
             "evidence_refs": ["tests/test_pack_intel.py"],
         },
         {
@@ -279,14 +276,14 @@ def test_consensus_same_role_non_orthogonal_rejected() -> None:
             agent_id="exec-1",
             role="executor",
             verdict="PASS",
-            backend_or_model="gemini-4-neon",
+            backend_or_model="gemini-2.5-pro",
             evidence_refs=["src/a.py"],
         ),
         Observation(
             agent_id="exec-2",
             role="executor",
             verdict="PASS",
-            backend_or_model="gemini-4-neon",
+            backend_or_model="gemini-2.5-pro",
             evidence_refs=["src/b.py"],
         ),
     ]

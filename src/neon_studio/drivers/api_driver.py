@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from neon_studio import __version__
 from neon_studio.drivers.base import (
     BackendUnavailableError,
     BaseGeminiDriver,
@@ -22,9 +23,11 @@ from neon_studio.drivers.base import (
     _safe_find_spec,
     resolve_model_id,
 )
+from neon_studio.protocol import truncate_text_or_json
 
 DEFAULT_API_BASE_URL = "https://generativelanguage.googleapis.com"
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024  # 4 MB per attachment
+_CACHED_CONTENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 REASONING_THINKING_BUDGETS: dict[str, int] = {
     "none": 0,
@@ -187,6 +190,18 @@ def _build_contents(
     return contents, extra_system
 
 
+def _validate_cached_content(handle: str | None) -> str | None:
+    """Validate an optional Gemini explicit context cache handle (e.g. 'cachedContents/abc123')."""
+    if handle is None:
+        return None
+    cleaned = str(handle).strip()
+    if not cleaned:
+        return None
+    if ".." in cleaned or "//" in cleaned or not _CACHED_CONTENT_RE.match(cleaned):
+        raise ValueError(f"Invalid cachedContent handle: {handle!r}")
+    return cleaned
+
+
 class OfficialGeminiApiDriver(BaseGeminiDriver):
     """Official Gemini API backend using google-genai SDK when available or zero-dep stdlib HTTPS REST."""
 
@@ -202,6 +217,7 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
         default_model: str = DEFAULT_GEMINI_MODEL,
         system_instruction: str = "",
         max_attachment_bytes: int = MAX_ATTACHMENT_BYTES,
+        cached_content: str | None = None,
     ) -> None:
         self._explicit_api_key = (api_key or "").strip()
         self._custom_base_url = _validate_base_url(base_url) if base_url is not None else None
@@ -211,6 +227,7 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
         self.default_model = resolve_model_id(default_model)
         self.system_instruction = str(system_instruction or "")
         self.max_attachment_bytes = max(1, int(max_attachment_bytes))
+        self.cached_content = _validate_cached_content(cached_content)
 
     def _resolve_api_key(self) -> str:
         if self._explicit_api_key:
@@ -232,6 +249,7 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
             "sdk_installed": sdk_installed,
             "transport": "sdk" if (has_key and self._use_sdk()) else "urllib_rest",
             "base_url": self.base_url,
+            "cached_content": self.cached_content or "",
             "setup_hint": (
                 ""
                 if has_key
@@ -247,22 +265,37 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
         attachments: list[str] | None,
         history: list[dict[str, Any]] | None,
         system_instruction: str,
+        response_mime_type: str | None = None,
+        response_schema: dict[str, Any] | None = None,
+        cached_content: str | None = None,
     ) -> dict[str, Any]:
         att_parts = _load_attachment_parts(attachments, max_bytes=self.max_attachment_bytes)
         contents, history_sys = _build_contents(prompt, history=history, attachment_parts=att_parts)
 
         payload: dict[str, Any] = {"contents": contents}
+        eff_cache = _validate_cached_content(cached_content if cached_content is not None else self.cached_content)
+        if eff_cache:
+            payload["cachedContent"] = eff_cache
+
         sys_chunks = [c for c in [system_instruction.strip(), *history_sys] if c]
         if sys_chunks:
             payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_chunks)}]}
 
+        gen_cfg: dict[str, Any] = {}
         budget = _normalize_reasoning(reasoning)
         if budget is not None:
-            payload["generationConfig"] = {
-                "thinkingConfig": {
-                    "thinkingBudget": budget,
-                }
-            }
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": budget}
+
+        if response_schema is not None:
+            if not isinstance(response_schema, dict):
+                raise ValueError("response_schema must be a JSON Schema dict.")
+            gen_cfg["responseSchema"] = response_schema
+            gen_cfg["responseMimeType"] = (response_mime_type or "application/json").strip()
+        elif response_mime_type:
+            gen_cfg["responseMimeType"] = str(response_mime_type).strip()
+
+        if gen_cfg:
+            payload["generationConfig"] = gen_cfg
         return payload
 
     def _rest_request_sync(
@@ -283,7 +316,7 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
                 "Content-Type": "application/json",
                 "Accept": "application/json",
                 "x-goog-api-key": api_key,
-                "User-Agent": "neon-studio/0.3.0",
+                "User-Agent": f"neon-studio/{__version__}",
             },
         )
         try:
@@ -292,7 +325,7 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
         except urllib.error.HTTPError as exc:
             err_body = ""
             try:
-                err_body = exc.read().decode("utf-8", errors="replace")[:1000]
+                err_body = truncate_text_or_json(exc.read().decode("utf-8", errors="replace"), max_chars=1000)
             except Exception:
                 err_body = ""
             safe_detail = _redact_key(err_body or str(exc.reason or exc), api_key)
@@ -384,6 +417,9 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
         attachments: list[str] | None,
         history: list[dict[str, Any]] | None,
         system_instruction: str,
+        response_mime_type: str | None = None,
+        response_schema: dict[str, Any] | None = None,
+        cached_content: str | None = None,
     ) -> DriverResult:
         t0 = time.perf_counter()
         try:
@@ -399,15 +435,26 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
             attachments=attachments,
             history=history,
             system_instruction=system_instruction,
+            response_mime_type=response_mime_type,
+            response_schema=response_schema,
+            cached_content=cached_content,
         )
         config_dict: dict[str, Any] = {}
         if "systemInstruction" in payload:
             sys_parts = payload["systemInstruction"].get("parts") or []
             if sys_parts and isinstance(sys_parts[0], dict):
                 config_dict["system_instruction"] = sys_parts[0].get("text", "")
-        budget = _normalize_reasoning(reasoning)
-        if budget is not None:
-            config_dict["thinking_config"] = {"thinking_budget": budget}
+        if "cachedContent" in payload:
+            config_dict["cached_content"] = payload["cachedContent"]
+        gen_cfg = payload.get("generationConfig") or {}
+        if "thinkingConfig" in gen_cfg:
+            config_dict["thinking_config"] = {
+                "thinking_budget": gen_cfg["thinkingConfig"]["thinkingBudget"]
+            }
+        if "responseMimeType" in gen_cfg:
+            config_dict["response_mime_type"] = gen_cfg["responseMimeType"]
+        if "responseSchema" in gen_cfg:
+            config_dict["response_schema"] = gen_cfg["responseSchema"]
 
         try:
             client = genai.Client(api_key=api_key)
@@ -476,13 +523,16 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
         attachments: list[str] | None = None,
         history: list[dict[str, Any]] | None = None,
         system_instruction: str | None = None,
+        response_mime_type: str | None = None,
+        response_schema: dict[str, Any] | None = None,
+        cached_content: str | None = None,
     ) -> DriverResult:
-        del web_tool  # Web-only toggle; ignored by API backend.
+        del web_tool
         api_key = self._resolve_api_key()
         if not api_key:
             raise BackendUnavailableError(
                 "GEMINI_API_KEY (or GOOGLE_API_KEY) is not set. Export GEMINI_API_KEY to use the "
-                "Official Gemini API backend, or switch to --backend cli / --backend web."
+                "Official Gemini API backend, or switch to --backend cli / --backend hitl."
             )
 
         model_id = resolve_model_id(model or self.default_model)
@@ -490,6 +540,11 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
             system_instruction
             if system_instruction is not None
             else str((session or {}).get("system_instruction") or self.system_instruction)
+        )
+        eff_cache = (
+            cached_content
+            if cached_content is not None
+            else (session or {}).get("cached_content")
         )
 
         if self._use_sdk():
@@ -502,6 +557,9 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
                 attachments=attachments,
                 history=history,
                 system_instruction=eff_sys,
+                response_mime_type=response_mime_type,
+                response_schema=response_schema,
+                cached_content=eff_cache,
             )
 
         payload = self._build_rest_payload(
@@ -510,6 +568,9 @@ class OfficialGeminiApiDriver(BaseGeminiDriver):
             attachments=attachments,
             history=history,
             system_instruction=eff_sys,
+            response_mime_type=response_mime_type,
+            response_schema=response_schema,
+            cached_content=eff_cache,
         )
         t0 = time.perf_counter()
         data = await asyncio.to_thread(

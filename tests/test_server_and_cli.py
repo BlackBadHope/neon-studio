@@ -46,7 +46,7 @@ def test_server_health_csrf_csp_sessions_ledger_and_usage(tmp_path: Path) -> Non
     state = tmp_path / "state"
 
     async def mock_driver(session: dict, prompt: str, model: str, reasoning: str, web_tool: str) -> str:
-        return "Natural markdown reply from Gemini 4 Neon."
+        return "Natural markdown reply from Gemini 2.5 Pro."
 
     worker = NeonStudioWorker(ws, state_dir=state, driver_fn=mock_driver)
     server = NeonStudioServer(worker, host="127.0.0.1", port=0)
@@ -82,15 +82,23 @@ def test_server_health_csrf_csp_sessions_ledger_and_usage(tmp_path: Path) -> Non
         assert health["ledger_ok"] is True
         assert "state" not in health  # minimal health only
 
-        # 2b. GET /api/* routes (except /api/health) MUST require CSRF + valid Sec-Fetch-Site
-        for protected_path in ("/api/settings", "/api/sessions", "/api/ledger", "/api/go/pending", "/api/usage"):
+        # 2b. GET /api/* routes (except /api/health) MUST require CSRF header (query-string token rejected on JSON GET & POST)
+        for protected_path in ("/api/settings", "/api/sessions", "/api/ledger", "/api/go/pending", "/api/usage", "/api/hitl/pending"):
             code, err, _ = _http_json(f"{base}{protected_path}")
             assert code == 403, f"expected 403 without CSRF on {protected_path}"
+            code_qs, _, _ = _http_json(f"{base}{protected_path}?token={server.csrf_token}")
+            assert code_qs == 403, f"expected 403 for query-string token on {protected_path}"
 
-        # 3. Missing CSRF on POST must be rejected (403)
+        # 3. Missing CSRF on POST must be rejected (403), including with query-string token
         code, err, _ = _http_json(f"{base}/api/sessions", method="POST", body={"title": "Blocked"})
         assert code == 403
         assert "CSRF" in err["error"]
+        code_post_qs, _, _ = _http_json(
+            f"{base}/api/sessions?token={server.csrf_token}",
+            method="POST",
+            body={"title": "BlockedQS"},
+        )
+        assert code_post_qs == 403
 
         # 4. Forbidden Origin or cross-site Sec-Fetch-Site must be rejected (403)
         code, err, _ = _http_json(
@@ -112,7 +120,7 @@ def test_server_health_csrf_csp_sessions_ledger_and_usage(tmp_path: Path) -> Non
         code, created, _ = _http_json(
             f"{base}/api/sessions",
             method="POST",
-            body={"title": "Tab A", "model": "gemini-4-neon"},
+            body={"title": "Tab A", "model": "gemini-2.5-pro"},
             headers=csrf_hdr,
         )
         assert code == 201
@@ -125,11 +133,11 @@ def test_server_health_csrf_csp_sessions_ledger_and_usage(tmp_path: Path) -> Non
         code, patched, _ = _http_json(
             f"{base}/api/sessions/{sid}",
             method="PATCH",
-            body={"model": "gemini-4-carbon", "reasoning": "medium"},
+            body={"model": "gemini-2.5-flash", "reasoning": "medium"},
             headers=csrf_hdr,
         )
         assert code == 200
-        assert patched["session"]["model"] == "gemini-4-carbon"
+        assert patched["session"]["model"] == "gemini-2.5-flash"
 
         # 6. Ledger (including 400 on non-int limit) & Usage endpoints
         code, bad_lim, _ = _http_json(f"{base}/api/ledger?limit=notanint", headers=csrf_hdr)

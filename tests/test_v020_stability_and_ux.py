@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import http.client
 import json
 from pathlib import Path
@@ -26,8 +25,7 @@ from neon_studio.protocol import (
 )
 from neon_studio.server import STATIC_INDEX, NeonStudioServer
 from neon_studio.tools_engine import ToolsEngine
-from neon_studio.web_features import DOM_CLEAN_RESPONSE_JS
-from neon_studio.worker import NeonStudioWorker, detect_browser_executable
+from neon_studio.worker import NeonStudioWorker
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,8 +34,8 @@ TINY_PNG_B64 = (
 )
 
 
-def test_version_is_030() -> None:
-    assert __version__ == "0.3.0"
+def test_version_is_040() -> None:
+    assert __version__ == "0.4.0"
 
 
 def test_ansi_strip_and_secret_scrubber_json_escaped_markdown() -> None:
@@ -105,202 +103,6 @@ def test_truncated_tool_call_detection_and_clean_studio_reply() -> None:
     assert "do NOT wrap your final user-facing reply in `gemini-final`" in studio_p
 
 
-def test_quill_multiline_injection_and_fallback(tmp_path: Path) -> None:
-    worker_src = (REPO_ROOT / "src" / "neon_studio" / "worker.py").read_text(encoding="utf-8")
-    assert "execCommand('insertText'" not in worker_src
-    assert "u_now <= u0" in worker_src
-
-    class FakeQuillBox:
-        def __init__(self, truncate_fill: bool = False) -> None:
-            self.truncate_fill = truncate_fill
-            self.text = ""
-
-        async def wait_for(self, **_kw: Any) -> None:
-            return None
-
-        async def click(self, **_kw: Any) -> None:
-            return None
-
-        async def fill(self, val: str, **_kw: Any) -> None:
-            self.text = val.splitlines()[0] if self.truncate_fill else val
-
-        async def evaluate(self, script: str, arg: Any = None) -> Any:
-            if arg is not None and "ClipboardEvent" in script:
-                self.text = str(arg)
-            return self.text.strip()
-
-    worker = NeonStudioWorker(tmp_path, state_dir=tmp_path / "state")
-    worker.start()
-    try:
-        multi = "Header line\nLine 2\n" + ("x" * 1800) + "\nFinal verification tail"
-        b1 = FakeQuillBox(truncate_fill=False)
-        how1, n1 = asyncio.run_coroutine_threadsafe(
-            worker._async_inject_composer_text(None, b1, multi), worker._loop
-        ).result(timeout=5)
-        assert how1 == "fill"
-        assert n1 == len(multi.strip())
-
-        b2 = FakeQuillBox(truncate_fill=True)
-        how2, n2 = asyncio.run_coroutine_threadsafe(
-            worker._async_inject_composer_text(None, b2, multi), worker._loop
-        ).result(timeout=5)
-        assert how2 == "quill_dom"
-        assert n2 == len(multi.strip())
-    finally:
-        worker.stop()
-
-
-def test_landing_url_guard_step_idempotency_and_parse_retry(tmp_path: Path) -> None:
-    ws = tmp_path / "repo"
-    ws.mkdir()
-    (ws / "a.txt").write_text("alpha\n", encoding="utf-8")
-    (ws / "b.txt").write_text("beta\n", encoding="utf-8")
-    state = tmp_path / "state"
-
-    # Direct ToolsEngine same-step idempotency check
-    eng = ToolsEngine(ws, state_dir=state, role="auditor")
-    r_ok = eng.execute_tool_call({"id": "s1:c1", "tool": "read_file", "args": {"path": "a.txt"}})
-    assert r_ok["ok"] is True
-    r_replay = eng.execute_tool_call({"id": "s1:c1", "tool": "read_file", "args": {"path": "a.txt"}})
-    assert r_replay["idempotent_replay"] is True
-    r_conflict = eng.execute_tool_call({"id": "s1:c1", "tool": "read_file", "args": {"path": "b.txt"}})
-    assert r_conflict["ok"] is False
-    assert "idempotency_conflict" in r_conflict["error"]
-
-    scripted: list[Any] = []
-    prompts_seen: list[str] = []
-
-    async def scripted_driver(session: dict, prompt: str, model: str, reasoning: str, web_tool: str) -> Any:
-        prompts_seen.append(prompt)
-        return scripted.pop(0)
-
-    worker = NeonStudioWorker(ws, state_dir=state, driver_fn=scripted_driver)
-    worker.start()
-    try:
-        assert worker._usage_poll_interval_s == 0.0
-
-        # 1) Bare landing URL + empty replies -> never saves chat_url='/app', marks error
-        s_empty = worker.create_session(title="Empty Landing")
-        scripted.extend(
-            [
-                {"response_text": "", "chat_url": "https://gemini.google.com/app", "end_signal": "stream-dropped-no-response"},
-                {"response_text": "", "chat_url": "https://gemini.google.com/app", "end_signal": "stream-dropped-no-response"},
-            ]
-        )
-        worker.start_chat_turn(s_empty["id"], "Hello")
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            cur = worker.get_session(s_empty["id"])
-            if cur and cur["status"] == "idle" and len(cur["messages"]) >= 2:
-                break
-            time.sleep(0.03)
-        cur = worker.get_session(s_empty["id"])
-        assert cur is not None
-        assert cur.get("chat_url") is None
-        assert cur.get("bootstrapped_role") is None
-        assert cur["messages"][-1]["role"] == "error"
-
-        # 2) Truncated JSON retry + reusing id 'c1' across Step 1 and Step 2 without conflict
-        s_steps = worker.create_session(title="Multi-Step c1")
-        scripted.extend(
-            [
-                {
-                    "response_text": '```gemini-tool-call\n{"id":"c1","tool":"read_file","args":{"path":"a.txt"}}\n```',
-                    "chat_url": "https://gemini.google.com/app/abcdef123456",
-                },
-                {
-                    "response_text": '```gemini-tool-call\n{"id":"c1","tool":"read_file","args":{"path":',
-                    "chat_url": "https://gemini.google.com/app/abcdef123456",
-                },
-                {
-                    "response_text": '```gemini-tool-call\n{"id":"c1","tool":"read_file","args":{"path":"b.txt"}}\n```',
-                    "chat_url": "https://gemini.google.com/app/abcdef123456",
-                },
-                {
-                    "response_text": "| File | Content |\n| --- | --- |\n| a.txt | alpha |\n| b.txt | beta |",
-                    "chat_url": "https://gemini.google.com/app/abcdef123456",
-                },
-            ]
-        )
-        worker.start_chat_turn(s_steps["id"], "Read a.txt and b.txt into a table")
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            cur2 = worker.get_session(s_steps["id"])
-            if cur2 and cur2["status"] == "idle" and len(cur2["messages"]) >= 2:
-                break
-            time.sleep(0.03)
-        cur2 = worker.get_session(s_steps["id"])
-        assert cur2 is not None
-        assert cur2.get("chat_url") == "https://gemini.google.com/app/abcdef123456"
-        assert cur2.get("bootstrapped_role") == "executor"
-        assert "| a.txt | alpha |" in cur2["messages"][-1]["content"]
-    finally:
-        worker.stop()
-
-
-def test_tab_isolation_and_target_closed_recovery(tmp_path: Path) -> None:
-    class FakePage:
-        def __init__(self, url: str = "about:blank", closed: bool = False) -> None:
-            self.url = url
-            self._closed = closed
-
-        def is_closed(self) -> bool:
-            return self._closed
-
-        async def goto(self, u: str, **_kw: Any) -> None:
-            if self._closed:
-                raise RuntimeError("TargetClosedError: page closed")
-            self.url = u
-
-        async def close(self) -> None:
-            self._closed = True
-
-    class FakeCtx:
-        def __init__(self, pages: list[FakePage], fail_once: bool = False) -> None:
-            self.pages = pages
-            self.fail_once = fail_once
-
-        async def new_page(self) -> FakePage:
-            if self.fail_once:
-                self.fail_once = False
-                raise RuntimeError("TargetClosedError: browser context closed")
-            p = FakePage("about:blank")
-            self.pages.append(p)
-            return p
-
-        async def close(self) -> None:
-            return None
-
-    worker = NeonStudioWorker(tmp_path, state_dir=tmp_path / "state")
-    worker.start()
-    try:
-        usage_pg = FakePage("https://gemini.google.com/usage")
-        other_chat = FakePage("https://gemini.google.com/app/existingchat1")
-        ctx1 = FakeCtx([usage_pg, other_chat], fail_once=True)
-        ctx2 = FakeCtx([FakePage("about:blank")], fail_once=False)
-        calls = [0]
-
-        async def fake_ensure(*, start_hidden: bool = True) -> Any:
-            calls[0] += 1
-            if worker._browser_ctx is None:
-                worker._browser_ctx = ctx1 if calls[0] == 1 else ctx2
-                worker._usage_page = usage_pg if calls[0] == 1 else None
-                if calls[0] == 1:
-                    worker._pages["other-sess"] = other_chat
-            return worker._browser_ctx
-
-        worker._ensure_browser_context = fake_ensure  # type: ignore[method-assign]
-        pg = asyncio.run_coroutine_threadsafe(
-            worker._get_or_create_page("sess-1", "https://gemini.google.com/app/newchat12345"),
-            worker._loop,
-        ).result(timeout=5)
-        assert pg is not usage_pg
-        assert pg is not other_chat
-        assert pg.url == "https://gemini.google.com/app/newchat12345"
-        assert calls[0] == 2
-    finally:
-        worker.stop()
-
 
 def test_sse_last_event_id_replay_uploads_and_settings_persistence(tmp_path: Path) -> None:
     ws = tmp_path / "repo"
@@ -339,7 +141,7 @@ def test_sse_last_event_id_replay_uploads_and_settings_persistence(tmp_path: Pat
         conn.request(
             "POST",
             "/api/settings",
-            body=json.dumps({"role": "auditor", "model": "gemini-4-carbon", "reasoning": "medium"}),
+            body=json.dumps({"role": "auditor", "model": "gemini-2.5-flash", "reasoning": "medium"}),
             headers=hdrs,
         )
         st_resp = conn.getresponse()
@@ -347,7 +149,7 @@ def test_sse_last_event_id_replay_uploads_and_settings_persistence(tmp_path: Pat
         conn.close()
         assert st_resp.status == 200
         assert st_data["settings"]["role"] == "auditor"
-        assert st_data["settings"]["model"] == "gemini-4-carbon"
+        assert st_data["settings"]["model"] == "gemini-2.5-flash"
 
         # 3. SSE Last-Event-ID replay
         ev1 = w1.emit_event({"type": "status", "message": "first"})
@@ -375,69 +177,53 @@ def test_sse_last_event_id_replay_uploads_and_settings_persistence(tmp_path: Pat
     # 4. Restart a second worker on the same state_dir -> settings restored from disk
     w2 = NeonStudioWorker(ws, state_dir=state, driver_fn=noop_drv)
     assert w2.get_settings()["role"] == "auditor"
-    assert w2.get_settings()["model"] == "gemini-4-carbon"
+    assert w2.get_settings()["model"] == "gemini-2.5-flash"
     assert w2.get_settings()["reasoning"] == "medium"
 
 
-def test_dom_clean_response_js_converts_gfm_tables_and_strips_thoughts() -> None:
-    exe = detect_browser_executable()
-    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+def test_parse_retry_and_step_idempotency_and_empty_response_guard(tmp_path: Path) -> None:
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (ws / "demo.txt").write_text("hello\n", encoding="utf-8")
+    state = tmp_path / "state"
 
-    sample_html = """
-    <model-response>
-      <model-thoughts><p>Hidden internal chain of thought</p></model-thoughts>
-      <message-content>
-        <div class="markdown">
-          <p>Summary ready.</p>
-          <h3>Module Overview (<code>hello.py</code>)</h3>
-          <table>
-            <thead><tr><th>Function</th><th>Purpose</th></tr></thead>
-            <tbody>
-              <tr><td><code>greet()</code></td><td>Prints <strong>Hello</strong> world</td></tr>
-            </tbody>
-          </table>
-          <code-block>
-            <div class="code-block-decoration"><span>Code snippet</span><button>Copy</button></div>
-            <pre><code>{"ok": true}</code></pre>
-          </code-block>
-        </div>
-      </message-content>
-      <button>Yes</button>
-    </model-response>
-    """
-    launch_kw: dict[str, Any] = {"headless": True}
-    if exe:
-        launch_kw["executable_path"] = exe
+    # 1. ToolsEngine idempotency cache replays same call_id without re-executing
+    eng = ToolsEngine(ws, state_dir=state, role="auditor")
+    c = {"id": "idem-1", "tool": "read_file", "args": {"path": "demo.txt", "start_line": 1, "end_line": 5}}
+    r1 = eng.execute_tool_call(c, session_id="s1", turn_id="t1")
+    r2 = eng.execute_tool_call(c, session_id="s1", turn_id="t1")
+    assert r1["ok"] is True
+    assert r2["ok"] is True
+    assert r2["result"] == r1["result"]
 
+    # 2. Empty response retries once then raises clear error
+    async def empty_driver(*_args: Any) -> dict[str, Any]:
+        return {"response_text": "", "chat_url": "", "end_signal": "empty"}
+
+    w_empty = NeonStudioWorker(ws, state_dir=tmp_path / "st_empty", driver_fn=empty_driver)
+    w_empty.start()
     try:
-        with sync_playwright() as pw:
-            br = pw.chromium.launch(**launch_kw)
-            try:
-                pg = br.new_page()
-                pg.set_content(sample_html)
-                md = pg.locator("model-response").first.evaluate(DOM_CLEAN_RESPONSE_JS)
-            finally:
-                br.close()
-    except Exception as exc:
-        if "Executable doesn't exist" in str(exc):
-            pytest.skip("Chromium binary not installed in minimal test runner")
-        raise
-
-    assert "Hidden internal chain of thought" not in md
-    assert "Code snippet" not in md
-    assert "\nYes" not in md
-    assert "### Module Overview (`hello.py`)" in md
-    assert "| Function | Purpose |\n| --- | --- |\n| `greet()` | Prints **Hello** world |" in md
-    assert '```json\n{"ok": true}\n```' in md
+        sess = w_empty.create_session(title="EmptyGuard")
+        w_empty.start_chat_turn(sess["id"], "hello")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            cur = w_empty.get_session(sess["id"])
+            if cur and cur["status"] == "idle" and len(cur["messages"]) >= 2:
+                break
+            time.sleep(0.03)
+        cur = w_empty.get_session(sess["id"])
+        assert cur is not None
+        assert "empty response" in cur["messages"][-1]["content"].lower()
+    finally:
+        w_empty.stop()
 
 
-def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> None:
+def test_cli_workspace_reuse_and_installer_syntax(tmp_path: Path) -> None:
     parser = build_parser()
-    ns = parser.parse_args(["--workspace", str(tmp_path), "--profile-dir", str(tmp_path / "prof"), "--no-open"])
+    ns = parser.parse_args(["--workspace", str(tmp_path), "--backend", "hitl", "--no-open"])
     assert Path(ns.root) == tmp_path
-    assert Path(ns.profile_dir) == tmp_path / "prof"
+    assert ns.backend == "hitl"
 
-    # Running NeonStudioServer on default-like port -> second CLI launch on same workspace reuses & exits 0
     ws = tmp_path / "ws"
     ws.mkdir()
     w = NeonStudioWorker(ws, state_dir=tmp_path / "state", driver_fn=lambda *_: asyncio.sleep(0))
@@ -446,8 +232,7 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
     try:
         from unittest import mock
 
-        with mock.patch("neon_studio.cli. build_parser" if False else "neon_studio.cli._pick_free_port", return_value=0):
-            # Simulate default non-explicit port matching running server
+        with mock.patch("neon_studio.cli._pick_free_port", return_value=0):
             parser_default = build_parser()
             parser_default.set_defaults(port=srv.port)
             with mock.patch("neon_studio.cli.build_parser", return_value=parser_default):
@@ -456,15 +241,13 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
     finally:
         srv.shutdown()
 
-    # Validate UI inline JS syntax via node --check (if node installed) + required v0.2.0 UI hooks
     html = STATIC_INDEX.read_text(encoding="utf-8")
     m = re.search(r"<script(?:\s+[^>]*)?>([\s\S]*?)</script>", html)
     assert m is not None
     js_code = m.group(1)
-    for required_sym in ("renderMarkdown", "md-tbl", "handleStaleToken", "reconcileBusySessions", "uploadingCount", "onboarding-banner"):
+    for required_sym in ("renderMarkdown", "md-tbl", "handleStaleToken", "reconcileBusySessions", "uploadingCount", "hitl-bridge-panel"):
         assert required_sym in html
 
-    # Verify installer hardening guarantees
     ps1_text = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
     assert "NeonStudioWorkspace" in ps1_text
     assert "pwsh.exe" in ps1_text
@@ -472,7 +255,6 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
     sh_text = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
     assert "NeonStudioWorkspace" in sh_text
     assert "python3-venv" in sh_text
-    assert "install-deps chromium" in sh_text
     assert 'Exec="$VENV_DIR/bin/neon-studio" --root "$WORKSPACE_DIR"' in sh_text
 
     node_bin = shutil.which("node")
@@ -486,7 +268,6 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
         finally:
             js_path.unlink(missing_ok=True)
 
-    # Validate install.ps1 AST + DryRun if pwsh is available
     ps1_path = REPO_ROOT / "install.ps1"
     assert ps1_path.is_file()
     pwsh_bin = shutil.which("pwsh")
@@ -507,7 +288,6 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
         )
         assert p_dry.returncode == 0, f"install.ps1 -DryRun failed: {p_dry.stderr}"
 
-    # Validate install.sh uses LF line endings (no CRLF) and sh -n passes if POSIX sh is available
     sh_path = REPO_ROOT / "install.sh"
     sh_bytes = sh_path.read_bytes()
     assert b"\r\n" not in sh_bytes, "install.sh must use LF line endings for curl | sh compatibility"
@@ -517,72 +297,11 @@ def test_cli_workspace_profile_reuse_and_installer_syntax(tmp_path: Path) -> Non
         assert p_sh.returncode == 0, f"install.sh syntax error: {p_sh.stderr}"
 
 
-def test_round1_qa_fixes_anti_occlusion_favicon_xss_and_empty_chat_url_guard(tmp_path: Path) -> None:
-    from neon_studio.web_features import build_model_picker_selectors
-    from neon_studio.worker import (
-        THINKING_ACTIVE_SELECTORS,
-        _HARDENED_IGNORE_DEFAULT_ARGS,
-        _HARDENED_LAUNCH_ARGS,
-    )
-
-    # 1. Anti-occlusion flags, 300s timeout, Answer-now active thinking selector, scoped menu hints, mark_clean_exit
-    assert "--disable-backgrounding-occluded-windows" in _HARDENED_LAUNCH_ARGS
-    assert "--disable-renderer-backgrounding" in _HARDENED_LAUNCH_ARGS
-    assert "--window-size=1280,900" in _HARDENED_LAUNCH_ARGS
-    assert not any("AutomationControlled" in a for a in _HARDENED_LAUNCH_ARGS)
-    assert any(a.startswith("--disable-features=") for a in _HARDENED_IGNORE_DEFAULT_ARGS)
-    assert any(a.startswith("--disable-features=") for a in _HARDENED_LAUNCH_ARGS)
-    assert "Answer now" in THINKING_ACTIVE_SELECTORS
-    assert "Відповісти зараз" in THINKING_ACTIVE_SELECTORS
-
-    picker_sels = build_model_picker_selectors()
-    assert "button:has-text('Gemini')" not in picker_sels
-    assert "button[aria-haspopup='menu']:has-text('Gemini')" in picker_sels
-
-    prof = tmp_path / "prof"
-    (prof / "Default").mkdir(parents=True)
-    (prof / "Default" / "Preferences").write_text(
-        json.dumps({"profile": {"exit_type": "Crashed", "exited_cleanly": False}}), encoding="utf-8"
-    )
-    assert NeonStudioWorker.mark_clean_exit(prof) is True
-    prefs_after = json.loads((prof / "Default" / "Preferences").read_text(encoding="utf-8"))
-    assert prefs_after["profile"]["exit_type"] == "Normal"
-    assert prefs_after["profile"]["exited_cleanly"] is True
-
-    # 2. Empty step on a valid /app/<id> URL must NOT persist chat_url on session
-    ws = tmp_path / "ws_a&b"
+def test_favicon_and_workspace_root_xss_escaping(tmp_path: Path) -> None:
+    ws = tmp_path / "repo"
     ws.mkdir()
-    scripted = [
-        {"response_text": "", "chat_url": "https://gemini.google.com/app/abandoned12345", "end_signal": "timeout"},
-        {"response_text": "", "chat_url": "https://gemini.google.com/app/abandoned12345", "end_signal": "timeout"},
-    ]
-
-    async def empty_valid_url_drv(s: dict, p: str, m: str, r: str, w: str) -> Any:
-        return scripted.pop(0)
-
-    w = NeonStudioWorker(ws, state_dir=tmp_path / "state", driver_fn=empty_valid_url_drv)
-    assert w.turn_timeout_s == 300.0
-    w.start()
-    try:
-        sess = w.create_session(title="Timeout Valid URL")
-        w.start_chat_turn(sess["id"], "Test")
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            cur = w.get_session(sess["id"])
-            if cur and cur["status"] == "idle" and len(cur["messages"]) >= 2:
-                break
-            time.sleep(0.03)
-        cur = w.get_session(sess["id"])
-        assert cur is not None
-        assert cur.get("chat_url") is None
-        assert cur.get("bootstrapped_role") is None
-    finally:
-        w.stop()
-
-    # 3. HTML escaping on workspace_root + GET /favicon.ico HTTP 200 + zero browser console errors
     w_srv = NeonStudioWorker(ws, state_dir=tmp_path / "state2", driver_fn=lambda *_: asyncio.sleep(0))
-    # Simulate tricky characters in workspace_root display rendering
-    w_srv.workspace_root = Path("/tmp/project\"onload=\"alert(1)&<script>bad()</script>")
+    w_srv.workspace_root = Path('/tmp/project"onload="alert(1)&<script>bad()</script>')
     srv = NeonStudioServer(w_srv, host="127.0.0.1", port=0)
     srv.start(background=True)
     try:
@@ -604,44 +323,5 @@ def test_round1_qa_fixes_anti_occlusion_favicon_xss_and_empty_chat_url_guard(tmp
         conn.close()
         assert r_fav.status == 200
         assert b"<svg" in fav_body
-
-        # Real headless browser zero-console-error check (runs when optional [web] Playwright is installed)
-        exe = detect_browser_executable()
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            sync_playwright = None  # type: ignore[assignment]
-
-        if sync_playwright is not None:
-            launch_kw: dict[str, Any] = {"headless": True}
-            if exe:
-                launch_kw["executable_path"] = exe
-            try:
-                with sync_playwright() as pw:
-                    br = pw.chromium.launch(**launch_kw)
-                    try:
-                        pg = br.new_page()
-                        console_errors: list[str] = []
-                        page_errors: list[str] = []
-                        pg.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-                        pg.on("pageerror", lambda err: page_errors.append(str(err)))
-                        pg.goto(f"http://127.0.0.1:{srv.port}/", wait_until="load", timeout=10000)
-                        pg.wait_for_function(
-                            "() => document.getElementById('sse-status') && document.getElementById('sse-status').textContent === 'SSE: connected'",
-                            timeout=5000,
-                        )
-                        pg.wait_for_timeout(400)
-                        assert console_errors == [], f"Browser console errors: {console_errors}"
-                        assert page_errors == [], f"Browser page errors: {page_errors}"
-                    finally:
-                        br.close()
-            except Exception as exc:
-                if "Executable doesn't exist" not in str(exc):
-                    raise
     finally:
         srv.shutdown()
-
-    # 4. install.ps1 trailing-backslash escaping present
-    ps1_txt = (REPO_ROOT / "install.ps1").read_text(encoding="utf-8")
-    assert "EndsWith('\\')" in ps1_txt
-

@@ -22,5 +22,5 @@
 
   <rect x="816" y="64" width="308" height="52" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
   <text x="836" y="94" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="12.5" font-weight="600" fill="#8250df">$</text>
-  <text x="852" y="94" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="12.5" fill="#1f2328">pip install neon-studio</text>
+  <text x="852" y="94" font-family='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' font-size="12.5" fill="#1f2328">neon-studio doctor</text>
 </svg>

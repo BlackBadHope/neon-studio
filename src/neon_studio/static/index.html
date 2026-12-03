@@ -375,9 +375,9 @@
       <div class="controls">
         <select id="sel-backend" title="Execution Backend">
           <option value="auto">Backend: Auto</option>
-          <option value="api">Official API</option>
-          <option value="cli">Gemini CLI</option>
-          <option value="web">Web Ultra</option>
+          <option value="api">Official Gemini API</option>
+          <option value="cli">Official Gemini CLI</option>
+          <option value="hitl">HITL Copy-Paste Bridge</option>
         </select>
         <span id="backend-badge" class="backend-badge" title="Active execution backend">active: auto</span>
         <select id="sel-role" title="Session Mode">
@@ -385,13 +385,12 @@
           <option value="auditor">Read-Only Lock</option>
         </select>
         <select id="sel-model" title="Gemini Model">
-          <option value="gemini-4-neon">Gemini 4 Neon</option>
-          <option value="gemini-4-hydrogen">Gemini 4 Hydrogen</option>
-          <option value="gemini-4-carbon">Gemini 4 Carbon</option>
-          <option value="gemini-4-argon">Gemini 4 Argon</option>
-          <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
           <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
           <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+          <option value="gemini-2.5-flash-lite">Gemini 2.5 Flash-Lite</option>
+          <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+          <option value="gemini-pro-latest">Gemini Pro Latest</option>
+          <option value="gemini-flash-latest">Gemini Flash Latest</option>
           <option value="auto">Auto</option>
         </select>
         <select id="sel-reasoning" title="Reasoning Level">
@@ -399,16 +398,11 @@
           <option value="medium">Reasoning: Medium</option>
           <option value="low">Reasoning: Low</option>
         </select>
-        <select id="sel-web-tool" class="web-only-ctrl" title="Native Web Gemini Tool">
-          <option value="none">Web Tool: None</option>
-          <option value="google_search">Google Search</option>
+        <select id="sel-web-tool" class="web-only-ctrl" title="Optional Stage Tool">
+          <option value="none">Tool Mode: None</option>
+          <option value="google_search">Search Grounding</option>
           <option value="deep_research">Deep Research</option>
-          <option value="canvas">Canvas</option>
-          <option value="image">Create Image</option>
         </select>
-        <button id="btn-login-browser" class="blue web-only-ctrl" title="Sign in to Google Gemini in Neon's isolated browser (auto-hides once signed in)">Sign in to Gemini</button>
-        <button id="btn-show-browser" class="web-only-ctrl" title="Show isolated Gemini browser window (e.g. for CAPTCHA or inspection)">Show Browser</button>
-        <button id="btn-hide-browser" class="web-only-ctrl" title="Hide isolated Gemini browser (Windows Ghost Mode; standard window on macOS/Linux)">Hide Browser</button>
         <button id="btn-killswitch-pill" class="ks-pill" type="button" title="Killswitch posture (1-click toggle RO / OPEN)">OPEN</button>
         <button id="btn-open-harness" class="blue" type="button" title="Open Gemini Harness Pack telemetry &amp; controls">Harness Pack</button>
         <button id="btn-revoke-go" class="danger" disabled title="No active GO scope to revoke for this session">Revoke GO</button>
@@ -416,15 +410,21 @@
       </div>
     </header>
 
-    <div id="onboarding-banner" class="banner onboard">
-      <div>
-        <strong style="color:var(--emerald)">Welcome to Neon Studio!</strong>
-        One-time setup: sign in to Google Gemini inside Neon's isolated profile (<code class="inl">~/.neon-studio/chrome-profile</code>).
-        Your personal browser cookies are untouched, and the window hides automatically on Windows once you're in.
+    <div id="hitl-bridge-panel" class="banner onboard" style="flex-direction:column;align-items:stretch;gap:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div>
+          <strong style="color:var(--emerald)">HITL Copy-Paste Bridge (100% ToS-Compliant)</strong>
+          <span id="hitl-turn-meta" style="color:var(--muted);font-family:var(--mono);font-size:12px;margin-left:8px;"></span>
+        </div>
+        <div class="banner-actions">
+          <button id="btn-hitl-copy" type="button" class="blue">Copy Scrubbed Prompt</button>
+          <button id="btn-hitl-cancel" type="button" class="danger">Cancel Turn</button>
+        </div>
       </div>
-      <div class="banner-actions">
-        <button id="btn-onboarding-signin" class="primary">Sign in to Google Gemini</button>
-        <button id="btn-onboarding-dismiss">Later</button>
+      <textarea id="hitl-prompt-preview" readonly rows="4" style="width:100%;font-family:var(--mono);font-size:11px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px;"></textarea>
+      <div style="display:flex;gap:8px;align-items:flex-end;">
+        <textarea id="hitl-response-input" rows="3" placeholder="Paste the model's full response here to run through Neon Studio's fail-closed CAS / GO-Gate / P0 Ledger pipeline..." style="flex:1;font-family:var(--mono);font-size:12px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px;"></textarea>
+        <button id="btn-hitl-submit" type="button" class="primary">Submit &amp; Verify</button>
       </div>
     </div>
 
@@ -444,7 +444,7 @@
       <div class="composer-row">
         <input id="file-input" type="file" multiple accept="image/*,.txt,.md,.py,.js,.ts,.json,.yaml,.yml,.log,.csv" style="display:none" />
         <button id="btn-attach" type="button" title="Attach screenshot or file (or press Ctrl+V / Drag &amp; Drop)">+ Attach</button>
-        <textarea id="prompt-input" placeholder="Ask Gemini 4 Neon to inspect, patch/rename (CAS + GO), or audit your repo — Ctrl+V pastes screenshots..."></textarea>
+        <textarea id="prompt-input" placeholder="Ask Gemini to inspect, patch/rename (CAS + GO), or audit your repo — Ctrl+V pastes screenshots..."></textarea>
         <button id="btn-send" class="primary">Send</button>
       </div>
     </footer>
@@ -499,7 +499,7 @@
     </div>
     <div class="modal-body">
       <div style="color:var(--muted);font-size:12px;">
-        Stage 0 (Optional Web Recon) &rarr; Stage 1 (Gemini 4 Neon Executor under GO/CAS) &rarr; Stage 2 (Gemini 4 Carbon Independent RO Auditor).
+        Stage 0 (Optional Recon) &rarr; Stage 1 (Gemini 2.5 Pro Executor under GO/CAS) &rarr; Stage 2 (Gemini 2.5 Flash Independent RO Auditor).
       </div>
       <textarea id="swarm-goal" rows="4" placeholder="Describe the engineering objective for the 3-stage swarm..."></textarea>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -1731,12 +1731,22 @@
     }
   }
 
-  function syncOnboardingBanner(state) {
-    if (!state) return;
-    let dismissed = false;
-    try { dismissed = sessionStorage.getItem(ONBOARD_DISMISSED_KEY) === "1"; } catch (_) {}
-    const shouldShow = Boolean(state.signin_required) || (Boolean(state.onboarding_needed) && !dismissed);
-    $("onboarding-banner").classList.toggle("show", shouldShow);
+  let activeHitlTurn = null;
+
+  function renderHitlBridge(pendingList) {
+    const list = Array.isArray(pendingList) ? pendingList : (pendingList ? [pendingList] : []);
+    const panel = $("hitl-bridge-panel");
+    if (!panel) return;
+    if (!list.length) {
+      activeHitlTurn = null;
+      panel.classList.remove("show");
+      return;
+    }
+    const item = list[0];
+    activeHitlTurn = item;
+    $("hitl-turn-meta").textContent = `turn=${item.turn_id} · model=${item.model_id || "gemini-2.5-pro"} · ${item.char_count || 0} chars`;
+    $("hitl-prompt-preview").value = item.prompt_package || "";
+    panel.classList.add("show");
   }
 
   async function refreshHealth() {
@@ -1745,7 +1755,9 @@
     if (!h || !h.ok) return;
     if (h.state) {
       reconcileBusySessions(h.state.busy_sessions);
-      syncOnboardingBanner(h.state);
+      if (Array.isArray(h.state.hitl_pending)) {
+        renderHitlBridge(h.state.hitl_pending);
+      }
       if (h.state.active_go_scopes || h.state.go_scopes) {
         hydrateGoScopesFromServer(h.state.active_go_scopes || h.state.go_scopes);
       }
@@ -1811,7 +1823,9 @@
         const snap = JSON.parse(e.data);
         if (snap && snap.state) {
           reconcileBusySessions(snap.state.busy_sessions);
-          syncOnboardingBanner(snap.state);
+          if (Array.isArray(snap.state.hitl_pending)) {
+            renderHitlBridge(snap.state.hitl_pending);
+          }
           if (snap.state.active_go_scopes || snap.state.go_scopes) {
             hydrateGoScopesFromServer(snap.state.active_go_scopes || snap.state.go_scopes);
             renderGoScopeControls();
@@ -1865,16 +1879,19 @@
           recordLiveEvent(sid, "go_scope_revoked", evt.message || "Scoped GO grant revoked for this session.", { seq: evtSeq, ts_utc: ts });
         } else if (evt.type === "usage_updated") {
           renderUsage(evt.usage);
-        } else if (evt.type === "signin_completed") {
-          $("onboarding-banner").classList.remove("show");
-          recordLiveEvent(sid, "signin_completed", evt.message || "Signed in to Google Gemini!", { seq: evtSeq, ts_utc: ts });
-        } else if (evt.type === "signin_required") {
-          $("onboarding-banner").classList.add("show");
-          recordLiveEvent(sid, "signin_required", evt.message || "Google sign-in required.", { seq: evtSeq, ts_utc: ts });
+        } else if (evt.type === "hitl_prompt_ready") {
+          renderHitlBridge([evt]);
+          recordLiveEvent(sid, "hitl_prompt_ready", `HITL prompt ready (${evt.turn_id || ""}) — copy into your browser and paste reply back.`, { seq: evtSeq, ts_utc: ts });
+        } else if (evt.type === "hitl_response_submitted" || evt.type === "hitl_turn_cancelled") {
+          if (activeHitlTurn && activeHitlTurn.turn_id === evt.turn_id) {
+            renderHitlBridge([]);
+            $("hitl-response-input").value = "";
+          }
+          recordLiveEvent(sid, evt.type, evt.reason || `HITL turn ${evt.turn_id || ""} updated.`, { seq: evtSeq, ts_utc: ts });
         } else if (evt.type === "turn_step") {
           if (sid) {
             busySessionIds.add(sid);
-            activityBySid[sid] = `Awaiting Web Gemini (${evt.model || "Neon"}, step ${evt.round || 1})...`;
+            activityBySid[sid] = `Awaiting Gemini (${evt.model || "gemini-2.5-pro"}, step ${evt.round || 1})...`;
             renderSessions();
             updateLiveActivity();
           }
@@ -2104,31 +2121,39 @@
     await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/cancel`, { method: "POST", body: "{}" });
   };
 
-  async function triggerGoogleLogin() {
-    const sid = activeSessionId || "";
-    activityBySid[sid] = "Opening isolated Neon Studio browser for Google Gemini sign-in...";
-    updateLiveActivity();
-    const r = await api("/api/browser/login", { method: "POST", body: "{}" });
-    delete activityBySid[sid];
-    updateLiveActivity();
-    if (r && r.ok && r.signin_required === false) $("onboarding-banner").classList.remove("show");
-    recordLiveEvent(activeSessionId, "browser_login", (r && r.message) || (r && r.ok ? "Opened isolated Gemini browser." : ((r && r.error) || "Failed to open browser")), { cls: r && r.ok ? "event" : "error" });
-  }
-
-  $("btn-login-browser").onclick = triggerGoogleLogin;
-  $("btn-onboarding-signin").onclick = triggerGoogleLogin;
-  $("btn-onboarding-dismiss").onclick = () => {
-    try { sessionStorage.setItem(ONBOARD_DISMISSED_KEY, "1"); } catch (_) {}
-    $("onboarding-banner").classList.remove("show");
+  $("btn-hitl-copy").onclick = async () => {
+    const txt = $("hitl-prompt-preview").value || "";
+    if (!txt) return;
+    try {
+      await navigator.clipboard.writeText(txt);
+      recordLiveEvent(activeSessionId, "hitl_copied", "Copied scrubbed CAS-pinned prompt to clipboard.");
+    } catch (_) {
+      $("hitl-prompt-preview").select();
+      recordLiveEvent(activeSessionId, "hitl_copied", "Selected prompt text — press Ctrl+C to copy.");
+    }
   };
 
-  $("btn-show-browser").onclick = async () => {
-    const r = await api("/api/browser/show", { method: "POST", body: "{}" });
-    recordLiveEvent(activeSessionId, "browser_show", (r && r.message) || (r && r.ok ? "Isolated browser window shown." : ((r && r.error) || "Unable to show browser.")), { cls: r && r.ok ? "event" : "error" });
+  $("btn-hitl-submit").onclick = async () => {
+    if (!activeHitlTurn || !activeHitlTurn.turn_id) return;
+    const responseText = $("hitl-response-input").value.trim();
+    if (!responseText) return;
+    const r = await api(`/api/hitl/${encodeURIComponent(activeHitlTurn.turn_id)}/submit`, {
+      method: "POST",
+      body: JSON.stringify({ response_text: responseText }),
+    });
+    if (r && r.ok) {
+      $("hitl-response-input").value = "";
+      renderHitlBridge([]);
+    }
   };
-  $("btn-hide-browser").onclick = async () => {
-    const r = await api("/api/browser/hide", { method: "POST", body: "{}" });
-    recordLiveEvent(activeSessionId, "browser_hide", (r && r.message) || (r && r.ok ? "Isolated browser hidden." : ((r && r.error) || "Unable to hide browser.")), { cls: r && r.ok ? "event" : "error" });
+
+  $("btn-hitl-cancel").onclick = async () => {
+    if (!activeHitlTurn || !activeHitlTurn.turn_id) return;
+    await api(`/api/hitl/${encodeURIComponent(activeHitlTurn.turn_id)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason: "Cancelled via Studio UI" }),
+    });
+    renderHitlBridge([]);
   };
 
   $("btn-revoke-go").onclick = async () => {
@@ -2166,24 +2191,21 @@
   function applyBackendUi(activeBackend, requestedBackend, available) {
     const active = String(activeBackend || "auto").toLowerCase();
     const requested = String(requestedBackend || $("sel-backend").value || "auto").toLowerCase();
-    if ($("sel-backend").value !== requested && ["auto", "api", "cli", "web"].includes(requested)) {
+    if ($("sel-backend").value !== requested && ["auto", "api", "cli", "hitl"].includes(requested)) {
       $("sel-backend").value = requested;
     }
     const badge = $("backend-badge");
-    const labelMap = { api: "API", cli: "CLI", web: "WEB", auto: "AUTO" };
+    const labelMap = { api: "API", cli: "CLI", hitl: "HITL", auto: "AUTO" };
     badge.textContent = `active: ${labelMap[active] || active.toUpperCase()}`;
     const av = available && typeof available === "object" ? available : {};
     const apiAv = av.api && typeof av.api === "object" ? av.api : {};
     const cliAv = av.cli && typeof av.cli === "object" ? av.cli : {};
-    const webAv = av.web && typeof av.web === "object" ? av.web : {};
-    const hasKey = Boolean(apiAv.api_key_set ?? av.api_key_set);
+    const hasKey = Boolean(apiAv.has_api_key ?? apiAv.api_key_set ?? av.api_key_set);
     const hasSdk = Boolean(apiAv.sdk_installed ?? av.google_genai_sdk);
     const hasCli = Boolean(cliAv.available ?? av.gemini_cli);
-    const hasPw = Boolean(webAv.playwright_installed ?? av.playwright);
-    badge.title = `requested=${requested}, active=${active}, api_key=${hasKey}, genai_sdk=${hasSdk}, gemini_cli=${hasCli}, playwright=${hasPw}`;
-    const isWeb = active === "web" || requested === "web";
+    badge.title = `requested=${requested}, active=${active}, api_key=${hasKey}, genai_sdk=${hasSdk}, gemini_cli=${hasCli}, hitl=ready`;
     document.querySelectorAll(".web-only-ctrl").forEach((el) => {
-      el.classList.toggle("web-hidden", !isWeb);
+      el.classList.toggle("web-hidden", true);
     });
   }
 
@@ -2408,7 +2430,7 @@
   $("btn-verify-ledger").onclick = loadLedger;
 
   $("btn-refresh-usage").onclick = async () => {
-    const r = await api("/api/usage/refresh", { method: "POST", body: "{}" });
+    const r = await api("/api/usage", { suppressBanner: true });
     if (r && r.ok) renderUsage(r.usage);
   };
 

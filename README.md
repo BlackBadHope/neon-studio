@@ -3,11 +3,11 @@
 </p>
 
 <h1 align="center">Neon Studio</h1>
-<p align="center"><b>Fail-closed local Gemini coding harness — atomic CAS patches, GO-gates, secret scrubber &amp; 3-stage cross-review.</b></p>
+<p align="center"><b>100% Google ToS-compliant local fail-closed Gemini coding harness — Official API, Official CLI, HITL Copy-Paste Bridge, atomic CAS patches, GO-gates &amp; P0 ledger.</b></p>
 
 <p align="center">
   <a href="https://github.com/BlackBadHope/neon-studio/actions/workflows/ci.yml"><img src="https://github.com/BlackBadHope/neon-studio/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
-  <a href="pyproject.toml"><img src="docs/assets/badge-version.svg" alt="Version: v0.3.0"></a>
+  <a href="pyproject.toml"><img src="docs/assets/badge-version.svg" alt="Version: v0.4.0"></a>
   <a href="pyproject.toml"><img src="docs/assets/badge-python.svg" alt="Python 3.10+ · 0 core deps"></a>
   <img src="docs/assets/badge-security.svg" alt="Network: 127.0.0.1 loopback · 0 telemetry">
   <img src="docs/assets/badge-platforms.svg" alt="Platforms: Windows, macOS, Linux">
@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#backends">ToS-Compliant Backends</a> ·
   <a href="#verified-live-demo">Live Demo</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#feature-matrix">Features</a> ·
@@ -26,44 +27,44 @@
 
 ---
 
-Running autonomous coding models directly against your repository without a path jail, secret scrubber, or atomic file-patch gate is an outage waiting for a bad diff. **Neon Studio** wraps Gemini in a 100% local loopback (`127.0.0.1`) fail-closed harness — using the **Official Gemini API / CLI by default** (zero ToS risk, zero Playwright needed in CI) plus an optional local Web Ultra Ghost Chrome bridge (`[web]`), Compare-And-Swap (`expected_sha256`) edits with 1-click rollback, Scoped GO approvals, and a SHA-256 P0 audit ledger.
+Running autonomous coding models directly against your repository without a path jail, secret scrubber, or atomic file-patch gate is an outage waiting for a bad diff. **Neon Studio v0.4.0** wraps Gemini in a 100% local loopback (`127.0.0.1`), **100% Google ToS-compliant** fail-closed harness — supporting **Official Gemini API**, **Official `@google/gemini-cli`**, and a **Human-in-the-Loop (HITL) Copy-Paste Bridge** (zero browser automation, zero DOM scraping), paired with Compare-And-Swap (`expected_sha256`) edits, 1-click rollback, Scoped GO approvals, and a SHA-256 P0 audit ledger.
 
-> [!WARNING]
-> **Optional `[web]` Web Ultra Ghost Chrome Notice:** The `[web]` extra is an experimental personal local browser bridge over `gemini.google.com`. Because it drives a live web UI rather than a versioned API, DOM selectors can break when Google updates Gemini, and heavy automation may trigger Google rate limits or CAPTCHA verification (which Neon Studio **never** bypasses). You are responsible for complying with Google's Terms of Service; for CI and production workflows, use the default **Official Gemini API / Gemini CLI** backends.
+> [!NOTE]
+> **Independent Open-Source Disclaimer:** Neon Studio is an independent open-source project — not affiliated with, endorsed by, or sponsored by Google, Anthropic, OpenAI, Cursor, or Cloudflare.
 
 ---
 
 <h2 id="quick-start">30-Second Quick Start (Modular Install)</h2>
 
+> [!IMPORTANT]
+> **Package Distribution Note:** Neon Studio is **not yet published on PyPI**. Always install directly from this official GitHub repository to avoid third-party/squatted PyPI packages.
+
 Install only what your environment needs:
 
 ```bash
-# Pure stdlib core (ideal for CI, CLI, Evidence Gate, Killswitch, T0 Audit, and MCP)
-pip install neon-studio
+# Pure stdlib core (ideal for CI, CLI, HITL Copy-Paste Bridge, Evidence Gate, Killswitch, T0 Audit, and MCP)
+pip install git+https://github.com/BlackBadHope/neon-studio.git
 
 # Official Gemini API backend (google-genai SDK)
-pip install "neon-studio[api]"
-
-# Optional local Web Ultra Ghost Chrome bridge (Playwright)
-pip install "neon-studio[web]"
+pip install "neon-studio[api] @ git+https://github.com/BlackBadHope/neon-studio.git"
 
 # Full Harness Pack (API + Pack extras)
-pip install "neon-studio[pack]"
+pip install "neon-studio[pack] @ git+https://github.com/BlackBadHope/neon-studio.git"
 ```
 
 **1-Line Installers (`install.ps1` / `install.sh`):**
 
-Both installers support modular modes (`core`, `api`, `web`, `pack`):
+Both installers support modular modes (`core`, `api`, `pack`):
 
 ```powershell
-# Windows (PowerShell) — e.g. core, api, web, or pack
+# Windows (PowerShell) — e.g. core, api, or pack
 irm https://raw.githubusercontent.com/BlackBadHope/neon-studio/main/install.ps1 | iex
 # Or with explicit mode after downloading:
 .\install.ps1 -Mode pack
 ```
 
 ```bash
-# macOS / Linux — e.g. core, api, web, or pack
+# macOS / Linux — e.g. core, api, or pack
 curl -fsSL https://raw.githubusercontent.com/BlackBadHope/neon-studio/main/install.sh | sh -s -- --mode pack
 ```
 
@@ -72,6 +73,18 @@ Then run a zero-arg health check in any repository:
 ```bash
 neon-studio doctor
 ```
+
+---
+
+<h2 id="backends">Three 100% Google ToS-Compliant Backends</h2>
+
+| Backend | Flag | How It Works | Best For |
+| :--- | :--- | :--- | :--- |
+| **Official Gemini API** | `--backend api` | Uses `google-genai` SDK (or zero-dep stdlib HTTPS REST), official models (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`, or any custom model ID), structured JSON outputs (`responseMimeType` + `responseSchema`), and explicit context caching (`cachedContent`). | Unattended coding, CI, QA reviews, low latency, exact token & cache-hit accounting. |
+| **Official Gemini CLI** | `--backend cli` | Spawns official `@google/gemini-cli` via `shell=False` with stdin delivery, `--output-format json`, and strict model ID validation. | Unattended coding/audits using official Gemini CLI OAuth or API credentials. |
+| **HITL Copy-Paste Bridge** | `--backend hitl` | RepoPrompt / Aider pattern — **zero browser automation, zero DOM scraping**. Packs a scrubbed, Path-Jailed, CAS-SHA256-pinned prompt package that you manually copy into your own browser chat and paste back into Neon Studio (`POST /api/hitl/{turn_id}/submit`) to run through the full CAS / GO-Gate / P0 Ledger pipeline. | Interactive manual workflows with zero incremental API cost and 0% ToS risk. |
+
+In `--backend auto` (default), Neon Studio selects `api` (if `GEMINI_API_KEY` / `GOOGLE_API_KEY` is set) -> `cli` (if `gemini` is on `PATH`) -> `hitl` (always ready).
 
 ---
 
@@ -105,13 +118,14 @@ neon-studio doctor
 | :--- | :--- |
 | **1. Killswitch** | Fail-closed posture state machine (`OPEN` / `READ_ONLY` / `LOCKDOWN` / `KILL`) with 1-click UI pill, CLI control, and automatic halt on malformed state. |
 | **2. Token Forensics** | Per-turn token & estimated USD cost accounting, prompt cache-hit ratio tracking, and anomaly detection (runaway loops, cache drops, cost spikes). |
-| **3. Evidence Gate** | Content-addressed SHA-256 PASS cache that records verified test/lint/build gates and prevents redundant re-runs on unchanged artifacts. |
+| **3. Evidence Gate** | Content-addressed SHA-256 PASS cache that records verified test/lint/build gates with JSON-aware bounded failtail compaction. |
 | **4. Swarm Consensus & Zero-LLM Heartbeat** | Orthogonal multi-agent consensus tracking plus zero-token deterministic liveness heartbeat so stalled workers are caught without burning LLM quota. |
 | **5. Uroboros T0 Audit & Pedigree Quarantine** | Static/corridor T0 security & integrity audit (`score` / `grade` / `corridor_open`) paired with a fail-closed Pedigree Quarantine registry. |
+| **6. HITL Copy-Paste Bridge** | Path-Jailed, secret-scrubbed, CAS-SHA256-pinned prompt packaging & paste-back verification drawer (zero browser automation). |
 | **CAS Edits & 1-Click Rollback** | Atomic `expected_sha256` file patches (`create_file`, `patch_file`, `write_file`, `rename_file`, `delete_file`) with `.bak` backups and instant rollback. |
 | **Scoped GO Approvals** | Interactive approval modal (`once`, `turn_files`, `session_files` 15m TTL + optional `path_prefix`, `session_all`) with instant 1-click revoke. |
 | **P0 SHA-256 Ledger** | Tamper-evident hash-chained local audit ledger with OS file locking (`neon-studio verify-ledger`). |
-| **Local Web UI & Built-In MCP Server** | Zero-CDN loopback Web UI (`127.0.0.1`) with rotating CSP nonces + CSRF protection, plus built-in stdio MCP server (`neon-studio mcp`). |
+| **Local Web UI & Built-In MCP Server** | Zero-CDN loopback Web UI (`127.0.0.1`) with rotating CSP nonces + strict header CSRF protection, plus built-in stdio MCP server (`neon-studio mcp`). |
 
 ---
 
@@ -121,7 +135,12 @@ neon-studio doctor
 # Launch the local Web UI & harness server in the current repository
 neon-studio
 
-# Inspect backend availability, sandbox, workspace jail, killswitch, and P0 ledger
+# Launch explicitly with Official Gemini API, Official CLI, or HITL Copy-Paste Bridge
+neon-studio --backend api --model gemini-2.5-pro
+neon-studio --backend cli --model gemini-2.5-flash
+neon-studio --backend hitl
+
+# Inspect backend readiness, workspace jail, killswitch, evidence gate, and P0 ledger
 neon-studio doctor
 
 # Manage fail-closed Killswitch posture (OPEN / READ_ONLY / LOCKDOWN / KILL)
@@ -137,10 +156,10 @@ neon-studio evidence status
 neon-studio evidence clear
 
 # Check Swarm Orthogonal Consensus & Zero-LLM Heartbeat
-neon-studio consensus
+neon-studio consensus heartbeat
 
 # Run Uroboros T0 Audit & inspect Pedigree Quarantine
-neon-studio audit
+neon-studio audit t0
 
 # Launch a 3-Stage Swarm task against the running local server
 neon-studio swarm "Audit auth middleware and fix edge-case tests"
@@ -156,10 +175,11 @@ neon-studio verify-ledger
 
 <h2 id="honest-security-guarantees">Honest Security Guarantees</h2>
 
-- **100% local loopback (`127.0.0.1`), zero background telemetry.** Strict `Host`/`Origin`/`Sec-Fetch-Site` allowlists, per-process 256-bit `X-Neon-CSRF` token across `/api/*`, zero external CDN links, and rotating per-request `Content-Security-Policy` script nonces.
+- **100% local loopback (`127.0.0.1`), zero background telemetry.** Strict `Host`/`Origin`/`Sec-Fetch-Site` allowlists, per-process 256-bit `X-Neon-CSRF` header across `/api/*` (query-string tokens rejected on all state-changing endpoints and all JSON GET endpoints), zero external CDN links, and rotating per-request `Content-Security-Policy` script nonces.
+- **Zero consumer browser automation:** No headless browser drivers, no DOM scraping, no window-hiding APIs, and no cookie harvesting.
 - **Fail-closed workspace path jail:** Blocks `..` traversal, symlinks/junctions escaping the workspace root, UNC paths, alternate drives, NTFS ADS, Windows reserved names, and sensitive files (`.env`, `.ssh`, `.gnupg`, `.aws`, `.neon-studio`, `.pem`, `.key`).
 - **Fail-closed secret scrubber:** Scans files, uploads, prompts, tool results, and shell outputs before transmission or truncation to block real API keys, tokens, DB URIs, and PEM private keys.
-- **Isolated `[web]` browser profile (when `[web]` is enabled):** Enforces `chromium_sandbox=True`, blocks system Chrome/Edge/Firefox user-data directories, and runs a descendant PID-tree sandbox audit at launch.
+- See [SECURITY.md](SECURITY.md) for our vulnerability disclosure policy.
 
 ---
 
@@ -180,6 +200,7 @@ For teams that want external tamper-proof notarization and organization-wide eme
 ```bash
 pip install -e ".[dev]"
 pytest -v
+ruff check .
 ```
 
 ---
@@ -194,7 +215,7 @@ Part of the **[Integrity Harness](https://integrityharness.dev)** open-source su
 | **[BlackBadHope/agent-token-forensics](https://github.com/BlackBadHope/agent-token-forensics)** | Prompt cache-cliff forensics, per-turn USD cost accounting, and runaway loop detection |
 | **[BlackBadHope/evidence-gate](https://github.com/BlackBadHope/evidence-gate)** | Content-addressed SHA-256 PASS cache & deterministic verification gate for test/lint/build claims |
 | **[BlackBadHope/integrity-platform](https://github.com/BlackBadHope/integrity-platform)** | Local `<2ms` Go execution firewall, Ed25519 JIT GO-Tokens, and linearizable SQLite DO Witness control plane |
-| **[BlackBadHope/neon-studio](https://github.com/BlackBadHope/neon-studio)** *(this repo)* | **Unified fail-closed local Gemini Harness Pack with CAS edits, Scoped GO-Gate, 3-stage cross-review & P0 ledger** |
+| **[BlackBadHope/neon-studio](https://github.com/BlackBadHope/neon-studio)** *(this repo)* | **100% ToS-compliant fail-closed local Gemini Harness Pack (Official API / CLI / HITL Bridge) with CAS edits, Scoped GO-Gate & P0 ledger** |
 | **[BlackBadHope/integrity-landing](https://github.com/BlackBadHope/integrity-landing)** | Public control-plane portal & documentation site at [integrityharness.dev](https://integrityharness.dev) |
 
 ## License

@@ -11,11 +11,7 @@ from typing import Any
 import pytest
 
 from neon_studio.cli import build_parser, main, run_doctor
-from neon_studio.drivers.base import detect_available_backends
 from neon_studio.mcp_server import NeonMCPServer
-from neon_studio.pack.audit import PedigreeQuarantine, run_t0_audit
-from neon_studio.pack.evidence import EvidenceGate
-from neon_studio.pack.forensics import analyze_paths, analyze_turns
 from neon_studio.pack.killswitch import KillswitchManager
 from neon_studio.server import NeonStudioServer
 from neon_studio.worker import NeonStudioWorker
@@ -54,7 +50,7 @@ def test_mcp_server_protocol_and_all_seven_tools(tmp_path: Path) -> None:
         json.dumps(
             {
                 "turn_index": 1,
-                "model": "gemini-4-neon",
+                "model": "gemini-2.5-pro",
                 "input_tokens": 1000,
                 "output_tokens": 200,
                 "cached_tokens": 500,
@@ -148,29 +144,19 @@ def test_mcp_server_protocol_and_all_seven_tools(tmp_path: Path) -> None:
 
 # --------------------------------------------------------------------------- CLI Subcommands & Doctor Tests
 
-def test_cli_doctor_passes_without_playwright(
+def test_cli_doctor_passes_with_tos_compliant_backends(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ws = tmp_path / "repo"
     ws.mkdir()
     state = tmp_path / "state"
 
-    # Mock Playwright as absent
-    import neon_studio.drivers.base as drv_base
-
-    orig_find = drv_base._safe_find_spec
-    monkeypatch.setattr(
-        drv_base,
-        "_safe_find_spec",
-        lambda name: False if name == "playwright" else orig_find(name),
-    )
-
     report = run_doctor(root=ws, state_dir=state)
     assert report["ok"] is True
-    assert report["playwright"]["ok"] is False
-    assert report["playwright"]["optional"] is True
+    assert report["hitl_bridge"]["available"] is True
+    assert "backends" in report
+    assert set(report["backends"].keys()) >= {"api", "cli", "hitl"}
 
     rc = main(["doctor", "--root", str(ws), "--state-dir", str(state), "--json"])
     assert rc == 0
@@ -187,9 +173,9 @@ def test_cli_harness_subcommands(tmp_path: Path, capsys: pytest.CaptureFixture[s
     state = tmp_path / "state"
 
     parser = build_parser()
-    ns = parser.parse_args(["--backend", "api", "--model", "gemini-4-neon"])
+    ns = parser.parse_args(["--backend", "api", "--model", "gemini-2.5-pro"])
     assert ns.backend == "api"
-    assert ns.model == "gemini-4-neon"
+    assert ns.model == "gemini-2.5-pro"
 
     # killswitch status / trip / check / reset / install-hooks --dry-run
     assert main(["killswitch", "status", "--state-dir", str(state), "--json"]) == 0
@@ -351,7 +337,7 @@ def test_qa_regressions_mcp_tighten_only_control_chars_and_ui_contracts(tmp_path
     assert KillswitchManager(state_dir=tmp_path / "state").status()["posture"] == "KILL"
 
     # SEC-02: Control characters / newlines in model_id must be rejected, never silently stripped
-    for bad in ("a\nb", "gemini-4-neon\r\n--bad", "gemini-4-neon\x00", "gemini-4-neon\tfoo"):
+    for bad in ("a\nb", "gemini-2.5-pro\r\n--bad", "gemini-2.5-pro\x00", "gemini-2.5-pro\tfoo"):
         with pytest.raises(ValueError):
             resolve_model_id(bad)
         with pytest.raises(ValueError):

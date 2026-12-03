@@ -909,13 +909,21 @@ def strip_ansi_and_c0(text: str) -> str:
     return _C0_CTRL_RE.sub("", cleaned)
 
 
+def ensure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr to UTF-8 on Windows consoles without crashing on redirected streams."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def hidden_subprocess_kwargs() -> dict[str, Any]:
-    """Return Windows subprocess kwargs (STARTUPINFO SW_HIDE + CREATE_NO_WINDOW) to prevent console popups."""
+    """Return Windows subprocess kwargs (CREATE_NO_WINDOW) to prevent console popups."""
     if sys.platform != "win32":
         return {}
-    si = subprocess.STARTUPINFO()
-    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    si.wShowWindow = 0  # SW_HIDE
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return {"startupinfo": si, "creationflags": flags}
+    return {"creationflags": flags} if flags else {}
 

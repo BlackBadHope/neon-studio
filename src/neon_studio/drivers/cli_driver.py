@@ -16,7 +16,8 @@ from neon_studio.drivers.base import (
     DriverResult,
     resolve_model_id,
 )
-from neon_studio.policy import hidden_subprocess_kwargs, redact_secrets, strip_ansi_and_c0
+from neon_studio.policy import assert_no_secrets, hidden_subprocess_kwargs, redact_secrets, strip_ansi_and_c0
+from neon_studio.protocol import truncate_text_or_json
 
 CLI_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
 
@@ -135,20 +136,40 @@ def _format_stdin_prompt(
     prompt: str,
     *,
     history: list[dict[str, Any]] | None = None,
+    system_instruction: str = "",
+    attachments: list[str] | None = None,
 ) -> str:
-    if not history:
+    sections: list[str] = []
+    if system_instruction and system_instruction.strip():
+        sections.append(f"[System Instruction]\n{system_instruction.strip()}")
+    if history:
+        lines: list[str] = ["[Conversation History]"]
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").strip().lower()
+            content = str(item.get("content") if "content" in item else item.get("text") or "").strip()
+            if content:
+                lines.append(f"{role}: {content}")
+        if len(lines) > 1:
+            sections.append("\n".join(lines))
+    if attachments:
+        att_chunks: list[str] = []
+        for raw_att in attachments:
+            p = Path(str(raw_att)).expanduser()
+            if not p.is_file():
+                continue
+            raw_bytes = p.read_bytes()
+            if len(raw_bytes) <= 256 * 1024 and b"\x00" not in raw_bytes:
+                text = strip_ansi_and_c0(raw_bytes.decode("utf-8", errors="replace"))
+                assert_no_secrets(text, context=f"cli_attachment:{p.name}")
+                att_chunks.append(f"[Attachment: {p.name}]\n{text}")
+        if att_chunks:
+            sections.append("\n\n".join(att_chunks))
+    if not sections:
         return str(prompt)
-    lines: list[str] = ["[Conversation History]"]
-    for item in history:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get("role") or "user").strip().lower()
-        content = str(item.get("content") if "content" in item else item.get("text") or "").strip()
-        if content:
-            lines.append(f"{role}: {content}")
-    lines.append("[Current Prompt]")
-    lines.append(str(prompt))
-    return "\n".join(lines)
+    sections.append(f"[Current Prompt]\n{prompt}")
+    return "\n\n".join(sections)
 
 
 class GeminiCliDriver(BaseGeminiDriver):
@@ -179,7 +200,7 @@ class GeminiCliDriver(BaseGeminiDriver):
             if not found:
                 raise BackendUnavailableError(
                     "Official 'gemini' CLI not found on PATH. Install @google/gemini-cli "
-                    "or switch to --backend api / --backend web."
+                    "or switch to --backend api / --backend hitl."
                 )
             return [found]
         if isinstance(self._explicit_binary, str):
@@ -232,14 +253,13 @@ class GeminiCliDriver(BaseGeminiDriver):
         web_tool: str = "",
         attachments: list[str] | None = None,
         history: list[dict[str, Any]] | None = None,
+        system_instruction: str | None = None,
     ) -> DriverResult:
-        del session, reasoning, web_tool, attachments
+        del reasoning, web_tool
 
         raw_model = str(model).strip() if model else self.default_model
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(model or "")):
             raise ValueError("Rejected model_id containing control characters.")
-        # Validate directly first so raw option-injection like "--foo" is always rejected,
-        # then resolve known friendly aliases safely.
         if raw_model.startswith("-"):
             validate_cli_model_id(raw_model)
         resolved_model = resolve_model_id(raw_model)
@@ -247,7 +267,17 @@ class GeminiCliDriver(BaseGeminiDriver):
 
         binary_argv = self._resolve_binary_argv()
         argv = self._build_argv(binary_argv, validated_model)
-        stdin_text = _format_stdin_prompt(prompt, history=history)
+        eff_sys = (
+            system_instruction
+            if system_instruction is not None
+            else str((session or {}).get("system_instruction") or "")
+        )
+        stdin_text = _format_stdin_prompt(
+            prompt,
+            history=history,
+            system_instruction=eff_sys,
+            attachments=attachments,
+        )
         stdin_bytes = stdin_text.encode("utf-8")
 
         t0 = time.perf_counter()
@@ -282,7 +312,10 @@ class GeminiCliDriver(BaseGeminiDriver):
         stderr_text = stderr_b.decode("utf-8", errors="replace")
 
         if proc.returncode != 0:
-            clean_err = redact_secrets(strip_ansi_and_c0(stderr_text or stdout_text).strip())[:1000]
+            clean_err = truncate_text_or_json(
+                redact_secrets(strip_ansi_and_c0(stderr_text or stdout_text).strip()),
+                max_chars=1000,
+            )
             raise RuntimeError(f"Gemini CLI exited with code {proc.returncode}: {clean_err}")
 
         text, in_tok, out_tok, cached_tok, think_tok, usage_src, raw_usage = parse_cli_output(stdout_text)

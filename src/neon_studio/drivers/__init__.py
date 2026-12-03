@@ -1,4 +1,4 @@
-"""Pluggable Gemini backend drivers for Neon Studio (Official API, Official CLI, Optional Web Ultra)."""
+"""Pluggable 100% ToS-compliant Gemini backend drivers for Neon Studio (Official API, Official CLI, HITL Bridge)."""
 from __future__ import annotations
 
 from typing import Any
@@ -15,6 +15,7 @@ from neon_studio.drivers.base import (
     DEFAULT_GEMINI_MODEL,
     DriverResult,
     KNOWN_GEMINI_MODELS,
+    VALID_BACKENDS,
     detect_available_backends,
     resolve_backend,
     resolve_model_id,
@@ -26,22 +27,22 @@ from neon_studio.drivers.cli_driver import (
     parse_cli_output,
     validate_cli_model_id,
 )
-from neon_studio.drivers.web_driver import (
-    PLAYWRIGHT_INSTALL_HINT,
-    UltraWebDriver,
-    is_playwright_installed,
+from neon_studio.drivers.hitl_driver import (
+    HitlPendingTurn,
+    HitlWebBridgeDriver,
+    build_hitl_prompt_package,
 )
 
 
 def create_driver(backend: str = "auto", **kwargs: Any) -> BaseGeminiDriver:
-    """Instantiate a Gemini backend driver by name ('auto', 'api', 'cli', or 'web')."""
+    """Instantiate a Gemini backend driver by name ('auto', 'api', 'cli', or 'hitl')."""
     selected = resolve_backend(backend)
     if selected == "api":
         return OfficialGeminiApiDriver(**kwargs)
     if selected == "cli":
         return GeminiCliDriver(**kwargs)
-    if selected == "web":
-        return UltraWebDriver(**kwargs)
+    if selected == "hitl":
+        return HitlWebBridgeDriver(**kwargs)
     raise ValueError(f"Unsupported backend: {selected!r}")
 
 
@@ -53,15 +54,16 @@ __all__ = [
     "DEFAULT_GEMINI_MODEL",
     "DriverResult",
     "GeminiCliDriver",
+    "HitlPendingTurn",
+    "HitlWebBridgeDriver",
     "KNOWN_GEMINI_MODELS",
     "MAX_ATTACHMENT_BYTES",
     "OfficialGeminiApiDriver",
-    "PLAYWRIGHT_INSTALL_HINT",
     "REASONING_THINKING_BUDGETS",
-    "UltraWebDriver",
+    "VALID_BACKENDS",
+    "build_hitl_prompt_package",
     "create_driver",
     "detect_available_backends",
-    "is_playwright_installed",
     "parse_cli_output",
     "resolve_backend",
     "resolve_model_id",

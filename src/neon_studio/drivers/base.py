@@ -1,4 +1,4 @@
-"""base.py — Abstract driver interface, result schema, model catalog, and backend auto-detection."""
+"""base.py — Abstract driver interface, result schema, official Gemini model catalog, and backend auto-detection."""
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -16,16 +16,12 @@ class BackendUnavailableError(RuntimeError):
 
 DEFAULT_GEMINI_MODEL = "gemini-2.5-pro"
 
-# Canonical catalog mapping official slugs and friendly names to official Gemini API model IDs.
+# Canonical catalog mapping official slugs to official public Gemini API model IDs.
 KNOWN_GEMINI_MODELS: dict[str, str] = {
-    "gemini-4-neon": "gemini-4-neon",
-    "gemini-4-hydrogen": "gemini-4-hydrogen",
-    "gemini-4-carbon": "gemini-4-carbon",
-    "gemini-4-argon": "gemini-4-argon",
-    "gemini-3.8-flash": "gemini-3.8-flash",
-    "gemini-3.7-flash": "gemini-3.7-flash",
     "gemini-2.5-pro": "gemini-2.5-pro",
     "gemini-2.5-flash": "gemini-2.5-flash",
+    "gemini-2.5-flash-lite": "gemini-2.5-flash-lite",
+    "gemini-2.0-flash": "gemini-2.0-flash",
     "gemini-flash-latest": "gemini-flash-latest",
     "gemini-pro-latest": "gemini-pro-latest",
 }
@@ -33,21 +29,14 @@ KNOWN_GEMINI_MODELS: dict[str, str] = {
 _FRIENDLY_MODEL_ALIASES: dict[str, str] = {
     "auto": DEFAULT_GEMINI_MODEL,
     "default": DEFAULT_GEMINI_MODEL,
-    "4-neon": "gemini-4-neon",
-    "neon": "gemini-4-neon",
-    "4-hydrogen": "gemini-4-hydrogen",
-    "hydrogen": "gemini-4-hydrogen",
-    "4-carbon": "gemini-4-carbon",
-    "carbon": "gemini-4-carbon",
-    "4-argon": "gemini-4-argon",
-    "argon": "gemini-4-argon",
-    "3.8-flash": "gemini-3.8-flash",
-    "3.7-flash": "gemini-3.7-flash",
     "2.5-pro": "gemini-2.5-pro",
     "2.5-flash": "gemini-2.5-flash",
-    "flash": "gemini-flash-latest",
+    "2.5-flash-lite": "gemini-2.5-flash-lite",
+    "2.0-flash": "gemini-2.0-flash",
+    "flash": "gemini-2.5-flash",
+    "flash-lite": "gemini-2.5-flash-lite",
     "flash-latest": "gemini-flash-latest",
-    "pro": "gemini-pro-latest",
+    "pro": "gemini-2.5-pro",
     "pro-latest": "gemini-pro-latest",
 }
 
@@ -55,7 +44,7 @@ _FRIENDLY_MODEL_ALIASES: dict[str, str] = {
 VALID_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
-VALID_BACKENDS: frozenset[str] = frozenset({"auto", "api", "cli", "web"})
+VALID_BACKENDS: frozenset[str] = frozenset({"auto", "api", "cli", "hitl"})
 _BACKEND_ALIASES: dict[str, str] = {
     "auto": "auto",
     "api": "api",
@@ -63,10 +52,10 @@ _BACKEND_ALIASES: dict[str, str] = {
     "rest": "api",
     "cli": "cli",
     "gemini-cli": "cli",
-    "web": "web",
-    "ultra": "web",
-    "ultra-web": "web",
-    "playwright": "web",
+    "hitl": "hitl",
+    "hitl-bridge": "hitl",
+    "copy-paste": "hitl",
+    "bridge": "hitl",
 }
 
 
@@ -88,7 +77,7 @@ def validate_model_id(model_id: str) -> str:
 
 
 def resolve_model_id(name: str) -> str:
-    """Resolve a friendly model name or slug to an official Gemini model ID with safe passthrough."""
+    """Resolve a friendly model name or slug to an official Gemini model ID with safe custom passthrough."""
     raw_input = str(name or "")
     if _CONTROL_CHARS_RE.search(raw_input):
         raise ValueError(f"Unsafe model identifier (control characters rejected): {raw_input!r}")
@@ -121,7 +110,7 @@ def _safe_find_spec(module_name: str) -> bool:
 
 
 def detect_available_backends(env: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Detect locally available Gemini backends without ever exposing raw API key values."""
+    """Detect locally available ToS-compliant Gemini backends without exposing raw API keys."""
     effective_env: Mapping[str, str] = os.environ if env is None else env
 
     gemini_key_present = bool((effective_env.get("GEMINI_API_KEY") or "").strip())
@@ -138,7 +127,6 @@ def detect_available_backends(env: Mapping[str, str] | None = None) -> dict[str,
         cli_binary = shutil.which("gemini", path=env["PATH"])
     else:
         cli_binary = shutil.which("gemini")
-    playwright_installed = _safe_find_spec("playwright")
 
     if has_api_key:
         recommended = "api"
@@ -146,15 +134,11 @@ def detect_available_backends(env: Mapping[str, str] | None = None) -> dict[str,
     elif cli_binary:
         recommended = "cli"
         setup_hint = ""
-    elif playwright_installed:
-        recommended = "web"
-        setup_hint = ""
     else:
-        recommended = "api"
+        recommended = "hitl"
         setup_hint = (
-            "No Gemini backend is configured yet. Set GEMINI_API_KEY (recommended), "
-            "install the official 'gemini' CLI, or install the optional Web Ultra driver "
-            "with: pip install 'neon-studio[web]'."
+            "No unattended Gemini backend is configured yet (HITL Copy-Paste Bridge is ready now). "
+            "For unattended runs, set GEMINI_API_KEY (Official Gemini API) or install @google/gemini-cli."
         )
 
     return {
@@ -169,9 +153,9 @@ def detect_available_backends(env: Mapping[str, str] | None = None) -> dict[str,
             "available": bool(cli_binary),
             "binary_path": cli_binary or "",
         },
-        "web": {
-            "available": playwright_installed,
-            "playwright_installed": playwright_installed,
+        "hitl": {
+            "available": True,
+            "mode": "copy_paste_bridge",
         },
         "recommended": recommended,
         "setup_hint": setup_hint,
@@ -179,19 +163,18 @@ def detect_available_backends(env: Mapping[str, str] | None = None) -> dict[str,
 
 
 def resolve_backend(requested: str = "auto", env: Mapping[str, str] | None = None) -> str:
-    """Resolve the active Gemini backend ('api', 'cli', or 'web').
+    """Resolve the active Gemini backend ('api', 'cli', or 'hitl').
 
     In 'auto' mode:
       1. 'api' if GEMINI_API_KEY or GOOGLE_API_KEY is set
       2. 'cli' if the official 'gemini' CLI is on PATH
-      3. 'web' if optional 'playwright' is installed
-      4. 'api' as default fallback (with setup hint available via detect_available_backends)
+      3. 'hitl' (Human-in-the-Loop Copy-Paste Bridge — always available, zero browser automation)
     """
     norm = (requested or "auto").strip().lower()
     canonical = _BACKEND_ALIASES.get(norm)
     if canonical is None:
         raise ValueError(
-            f"Unknown Gemini backend {requested!r}. Expected one of: auto, api, cli, web."
+            f"Unknown Gemini backend {requested!r}. Expected one of: auto, api, cli, hitl."
         )
     if canonical != "auto":
         return canonical
@@ -201,9 +184,7 @@ def resolve_backend(requested: str = "auto", env: Mapping[str, str] | None = Non
         return "api"
     if detected["cli"]["available"]:
         return "cli"
-    if detected["web"]["available"]:
-        return "web"
-    return "api"
+    return "hitl"
 
 
 @dataclass
@@ -249,7 +230,7 @@ class DriverResult:
 
 
 class BaseGeminiDriver(ABC):
-    """Abstract base class for pluggable Gemini backend drivers."""
+    """Abstract base class for pluggable 100% ToS-compliant Gemini backend drivers."""
 
     name: str = "base"
 

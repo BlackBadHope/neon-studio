@@ -1,7 +1,6 @@
 """forensics.py — Pure-stdlib token usage & cost forensics for Neon Studio and agent JSONL logs."""
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -11,20 +10,15 @@ from typing import Any
 
 SKIP_DIRS = frozenset({".git", "__pycache__", "node_modules", ".venv", "venv", ".pytest_cache"})
 
-# USD per 1M tokens: input, output, cached_input
+# USD per 1M tokens: input, output, cached_input (official public model rates)
 MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {
-    # Gemini 4 family
-    "gemini-4-neon": {"input": 2.50, "output": 15.00, "cached_input": 0.25},
-    "gemini-4-hydrogen": {"input": 1.25, "output": 10.00, "cached_input": 0.125},
-    "gemini-4-carbon": {"input": 0.50, "output": 3.00, "cached_input": 0.05},
-    "gemini-4-argon": {"input": 0.20, "output": 1.20, "cached_input": 0.02},
-    # Gemini 3.8 / 3.7 Flash
-    "gemini-3.8-flash": {"input": 0.30, "output": 2.50, "cached_input": 0.03},
-    "gemini-3.7-flash": {"input": 0.30, "output": 2.50, "cached_input": 0.03},
-    # Gemini 2.5 family
+    # Official Gemini API family
     "gemini-2.5-pro": {"input": 1.25, "output": 10.00, "cached_input": 0.3125},
     "gemini-2.5-flash-lite": {"input": 0.10, "output": 0.40, "cached_input": 0.025},
     "gemini-2.5-flash": {"input": 0.30, "output": 2.50, "cached_input": 0.075},
+    "gemini-2.0-flash": {"input": 0.10, "output": 0.40, "cached_input": 0.025},
+    "gemini-pro-latest": {"input": 1.25, "output": 10.00, "cached_input": 0.3125},
+    "gemini-flash-latest": {"input": 0.30, "output": 2.50, "cached_input": 0.075},
     # Cross-agent fallback keys (Claude / OpenAI / Codex)
     "claude-opus": {"input": 15.00, "output": 75.00, "cached_input": 1.50},
     "claude-sonnet": {"input": 3.00, "output": 15.00, "cached_input": 0.30},
@@ -41,10 +35,8 @@ _SHORT_ALIASES: dict[str, str] = {
     "opus": "claude-opus",
     "sonnet": "claude-sonnet",
     "haiku": "claude-haiku",
-    "neon": "gemini-4-neon",
-    "hydrogen": "gemini-4-hydrogen",
-    "carbon": "gemini-4-carbon",
-    "argon": "gemini-4-argon",
+    "pro": "gemini-2.5-pro",
+    "flash": "gemini-2.5-flash",
 }
 
 

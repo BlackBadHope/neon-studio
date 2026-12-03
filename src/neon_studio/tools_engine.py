@@ -20,7 +20,6 @@ from typing import Any, Callable, Iterator
 from neon_studio.ledger import P0AuditLedger, acquire_os_file_lock, scrub_nested_secrets
 from neon_studio.policy import (
     CommandPolicyError,
-    P0HaltError,
     PathJailError,
     PolicyError,
     assert_no_secrets,
@@ -33,7 +32,7 @@ from neon_studio.policy import (
     strip_ansi_and_c0,
     utc_now,
 )
-from neon_studio.protocol import payload_sha256
+from neon_studio.protocol import payload_sha256, truncate_text_or_json
 
 VALID_GO_SCOPES = ("once", "turn_files", "session_files", "session_all")
 RO_TOOLS = frozenset({"read_file", "list_dir", "search_text", "file_sha256"})
@@ -1187,8 +1186,8 @@ class ToolsEngine:
             "command": command,
             "classification": classification,
             "returncode": proc.returncode,
-            "stdout": clean_out[:8000],
-            "stderr": clean_err[:4000],
+            "stdout": truncate_text_or_json(clean_out, max_chars=8000),
+            "stderr": truncate_text_or_json(clean_err, max_chars=4000),
             "go_id": go_id,
         }
 

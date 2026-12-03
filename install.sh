@@ -1,5 +1,5 @@
 #!/bin/sh
-# Neon Studio v0.3.0 — 1-Click macOS / Linux Installer (Gemini Harness Pack)
+# Neon Studio v0.4.0 — 1-Click macOS / Linux Installer (Gemini Harness Pack)
 # Usage: curl -fsSL https://raw.githubusercontent.com/BlackBadHope/neon-studio/main/install.sh | sh
 set -eu
 
@@ -17,7 +17,7 @@ while [ "$#" -gt 0 ]; do
         --mode)
             shift
             if [ "$#" -eq 0 ]; then
-                printf 'ERROR: --mode requires a value (core, api, web, pack).\n' >&2
+                printf 'ERROR: --mode requires a value (core, api, pack).\n' >&2
                 exit 1
             fi
             MODE="$1"
@@ -45,9 +45,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$MODE" in
-    core|api|web|pack) ;;
+    core|api|pack) ;;
     *)
-        printf 'ERROR: Invalid --mode value "%s". Expected one of: core, api, web, pack.\n' "$MODE" >&2
+        printf 'ERROR: Invalid --mode value "%s". Expected one of: core, api, pack.\n' "$MODE" >&2
         exit 1
         ;;
 esac
@@ -132,13 +132,8 @@ if ! check_python_venv "$PY_BIN"; then
     VENV_OK=0
 fi
 
-SYS_BROWSER=""
-if SYS_BROWSER="$(find_system_chromium)"; then
-    :
-fi
-
 if [ "$DRY_RUN" = "1" ]; then
-    step "Dry-run passed: mode=$MODE, home=$NEON_HOME, ref=$PKG_REF, source=$PKG_SOURCE, spec=$INSTALL_SPEC, workspace=$WORKSPACE_DIR, venv_ok=$VENV_OK, system_browser=${SYS_BROWSER:-none}"
+    step "Dry-run passed: mode=$MODE, home=$NEON_HOME, ref=$PKG_REF, source=$PKG_SOURCE, spec=$INSTALL_SPEC, workspace=$WORKSPACE_DIR, venv_ok=$VENV_OK"
     exit 0
 fi
 
@@ -157,27 +152,7 @@ fi
 step "Installing Neon Studio ($MODE mode: $INSTALL_SPEC)..."
 "$VENV_DIR/bin/python" -m pip install --upgrade pip --quiet
 "$VENV_DIR/bin/python" -m pip install --upgrade "$INSTALL_SPEC"
-
-OS_NAME="$(uname -s)"
-if [ "$MODE" = "web" ] || [ "$MODE" = "pack" ]; then
-    if [ -n "$SYS_BROWSER" ]; then
-        step "Detected system Chromium browser ($SYS_BROWSER) — zero extra browser download needed!"
-    else
-        step "No system Chrome/Chromium detected — installing Playwright Chromium..."
-        "$VENV_DIR/bin/python" -m playwright install chromium
-        if [ "$OS_NAME" = "Linux" ]; then
-            if [ "$(id -u)" = "0" ]; then
-                step "Installing Chromium Linux shared libraries (playwright install-deps chromium)..."
-                "$VENV_DIR/bin/python" -m playwright install-deps chromium || true
-            else
-                step "Note (Linux): If Chromium fails to launch due to missing shared libraries, run:"
-                step "  sudo \"$VENV_DIR/bin/python\" -m playwright install-deps chromium"
-            fi
-        fi
-    fi
-else
-    step "Mode '$MODE' requires zero browser downloads (skipping Playwright Chromium)."
-fi
+step "Mode '$MODE' installed cleanly (zero browser automation dependencies)."
 
 ln -sf "$VENV_DIR/bin/neon-studio" "$LOCAL_BIN/neon-studio"
 step "Linked CLI to $LOCAL_BIN/neon-studio"
@@ -222,10 +197,10 @@ if [ "$NO_LAUNCH" != "1" ]; then
     fi
     step "Starting Neon Studio for $WORK_ROOT..."
     nohup "$VENV_DIR/bin/neon-studio" --root "$WORK_ROOT" >"$NEON_HOME/daemon.log" 2>&1 &
-    printf '\nNeon Studio v0.3.0 (%s mode) is starting! Opening your browser (default http://127.0.0.1:18955, or next free port; see %s/daemon.log)...\n' "$MODE" "$NEON_HOME"
-    printf '  Official Gemini API (default): export GEMINI_API_KEY=... or use "gemini" CLI.\n'
-    printf '  Optional Web Ultra Ghost Chrome: re-run with --mode web (or --mode pack).\n'
+    printf '\nNeon Studio v0.4.0 (%s mode) is starting! Opening your browser (default http://127.0.0.1:18955, or next free port; see %s/daemon.log)...\n' "$MODE" "$NEON_HOME"
+    printf '  Official Gemini API (default): export GEMINI_API_KEY=... or use official "gemini" CLI.\n'
+    printf '  Interactive HITL Copy-Paste Bridge: --backend hitl (zero API cost, zero browser automation).\n'
     printf '  Run "neon-studio" inside any repository anytime.\n'
 else
-    step "Installation complete (v0.3.0, $MODE mode)! Set GEMINI_API_KEY (or use 'gemini' CLI), or re-run with --mode web for Ghost Chrome. Run '$LOCAL_BIN/neon-studio' in any repository to start."
+    step "Installation complete (v0.4.0, $MODE mode)! Set GEMINI_API_KEY, install '@google/gemini-cli', or use '--backend hitl'. Run '$LOCAL_BIN/neon-studio' in any repository to start."
 fi

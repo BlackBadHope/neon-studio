@@ -27,6 +27,7 @@ from neon_studio.policy import (
     strip_ansi_and_c0,
     utc_now,
 )
+from neon_studio.protocol import truncate_text_or_json
 
 SCHEMA_VERSION = "neon-evidence/v1"
 
@@ -56,6 +57,14 @@ def _redact_tail(text: str, *, max_lines: int = 40, max_chars: int = 4000) -> st
     cleaned = redact_secrets(strip_ansi_and_c0(text or ""))
     if not cleaned:
         return ""
+    stripped = cleaned.strip()
+    if stripped and stripped[0] in ("{", "["):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, (dict, list)):
+                return truncate_text_or_json(stripped, max_chars=max_chars)
+        except Exception:
+            pass
     lines = cleaned.splitlines()
     if len(lines) > max_lines:
         lines = lines[-max_lines:]

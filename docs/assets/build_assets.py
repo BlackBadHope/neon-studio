@@ -167,7 +167,7 @@ def build_architecture(theme_name: str) -> str:
         788, 102, 336, 164, "03", "Gemini Drivers",
         [
             "Default: Official Gemini API & CLI",
-            "Optional [web]: sandboxed Ghost Chrome",
+            "HITL Copy-Paste Bridge (0 ToS risk)",
             "Built-in stdio MCP (neon-studio mcp)",
         ],
     )
@@ -208,7 +208,7 @@ def build_architecture(theme_name: str) -> str:
 
   <text x="36" y="48" font-family='{FONT_SANS}' font-size="22" font-weight="700" letter-spacing="-0.02em" fill="{t["text_primary"]}">Fail-Closed Local Gemini Harness</text>
   <text x="36" y="72" font-family='{FONT_SANS}' font-size="13.5" fill="{t["text_secondary"]}">127.0.0.1 loopback · Official Gemini API / CLI default · Atomic CAS + GO-Gate · SHA-256 P0 Ledger.</text>
-  {pill(972, 30, 152, 26, "v0.3.0 · 0 telemetry", t["accent_fill"], t["accent_border"], t["accent"], 11.5)}
+  {pill(972, 30, 152, 26, "v0.4.0 · 0 telemetry", t["accent_fill"], t["accent_border"], t["accent"], 11.5)}
 
   {s1}
   {s2}
@@ -239,7 +239,7 @@ def build_demo(theme_name: str) -> str:
 
     term_lines = [
         ("$ neon-studio doctor", t["accent"], "700"),
-        ("Neon Studio Doctor v0.3.0", t["text_primary"], "700"),
+        ("Neon Studio Doctor v0.4.0", t["text_primary"], "700"),
         ("  Python >=3.10 : PASS (3.12.10) · 0 core deps", t["pass_text"], "400"),
         ("  Gemini API   : ready (google-genai / urllib REST)", t["text_secondary"], "400"),
         ("  Workspace    : PASS · Path Jail & Secret Scrubber active", t["pass_text"], "400"),
@@ -291,7 +291,7 @@ def build_demo(theme_name: str) -> str:
   <rect x="28" y="48" width="744" height="12" fill="{t["elevated"]}"/>
   <line x1="28" y1="60" x2="772" y2="60" stroke="{t["border"]}" stroke-width="1"/>
   <text x="48" y="46" font-family='{FONT_MONO}' font-size="12" font-weight="600" fill="{t["text_primary"]}">neon-studio — local loopback harness (127.0.0.1:18955)</text>
-  {pill(644, 31, 112, 22, "v0.3.0 · exit 0", t["pass_fill"], t["pass_border"], t["pass_text"], 11.5)}
+  {pill(644, 31, 112, 22, "v0.4.0 · exit 0", t["pass_fill"], t["pass_border"], t["pass_text"], 11.5)}
 
   {"".join(lines_svg)}
 
@@ -327,7 +327,7 @@ def build_banner(theme_name: str) -> str:
 
   <rect x="816" y="64" width="308" height="52" rx="12" fill="{t["surface"]}" stroke="{t["border"]}" stroke-width="1"/>
   <text x="836" y="94" font-family='{FONT_MONO}' font-size="12.5" font-weight="600" fill="{t["accent"]}">$</text>
-  <text x="852" y="94" font-family='{FONT_MONO}' font-size="12.5" fill="{t["text_primary"]}">pip install neon-studio</text>
+  <text x="852" y="94" font-family='{FONT_MONO}' font-size="12.5" fill="{t["text_primary"]}">neon-studio doctor</text>
 </svg>
 """
 
@@ -359,7 +359,7 @@ def main() -> None:
         (ASSETS_DIR / f"banner-{theme}.svg").write_text(build_banner(theme), encoding="utf-8")
 
     badges = {
-        "badge-version.svg": ("version", "v0.3.0", "#a371f7", "#1c2128", 66, 62),
+        "badge-version.svg": ("version", "v0.4.0", "#a371f7", "#1c2128", 66, 62),
         "badge-python.svg": ("python", "3.10+ · 0 core deps", "#a371f7", "#1c2128", 60, 154),
         "badge-security.svg": ("network", "127.0.0.1 · 0 telemetry", "#3fb950", "#1c2128", 68, 178),
         "badge-platforms.svg": ("platforms", "win · macos · linux", "#f0f6fc", "#1c2128", 80, 158),

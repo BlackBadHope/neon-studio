@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neon-studio"
-version = "0.3.0"
-description = "Unified local-first Gemini Harness Pack: Official Gemini API/CLI default + optional Web Ultra Ghost Chrome, with built-in Killswitch, Token Forensics, Evidence Gate, Swarm Consensus, Uroboros T0 Audit, and P0 audit ledger."
+version = "0.4.0"
+description = "100% Google ToS-compliant local-first Gemini Harness Pack: Official Gemini API, Official Gemini CLI, and Human-in-the-Loop Copy-Paste Bridge, with built-in Killswitch, Token Forensics, Evidence Gate, Swarm Consensus, Uroboros T0 Audit, and P0 audit ledger."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -34,15 +34,12 @@ core = []
 api = [
   "google-genai>=1.0.0",
 ]
-web = [
-  "playwright>=1.45.0",
-]
 pack = [
   "google-genai>=1.0.0",
-  "playwright>=1.45.0",
 ]
 dev = [
   "pytest>=8.0.0",
+  "ruff>=0.6.0",
 ]
 
 [project.urls]
@@ -66,3 +63,11 @@ neon_studio = ["static/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]

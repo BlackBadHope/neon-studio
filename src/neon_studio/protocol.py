@@ -229,21 +229,28 @@ def format_tool_result(result_obj: dict[str, Any], *, compact: bool = False) -> 
 
 
 def _trim_value_for_budget(val: Any, char_budget: int) -> Any:
-    """Proportionally trim large strings/lists inside a tool result copy while keeping JSON valid."""
-    if char_budget < 256:
-        char_budget = 256
+    """Proportionally trim large strings/lists inside a JSON value copy while keeping JSON valid."""
+    if char_budget < 64:
+        char_budget = 64
     if isinstance(val, str):
         if len(val) <= char_budget:
             return val
-        return val[:char_budget] + f"\n...[truncated {len(val) - char_budget} chars for web input]"
+        marker = f"\n...[truncated {len(val) - char_budget} chars]"
+        keep = max(16, char_budget - len(marker))
+        return val[:keep] + marker
     if isinstance(val, list):
         kept: list[Any] = []
         used = 2
+        reserve = 36
         for item in val:
             s = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-            if used + len(s) + 1 <= char_budget:
+            if used + len(s) + 1 + reserve <= char_budget:
                 kept.append(item)
                 used += len(s) + 1
+            elif not kept and char_budget > 128:
+                trimmed_item = _trim_value_for_budget(item, max(64, char_budget - reserve - 8))
+                kept.append(trimmed_item)
+                break
             else:
                 break
         if len(kept) < len(val):
@@ -251,19 +258,94 @@ def _trim_value_for_budget(val: Any, char_budget: int) -> Any:
         return kept
     if isinstance(val, dict):
         out: dict[str, Any] = {}
-        large_keys = ("content", "stdout", "stderr", "events", "entries", "hits", "matches", "lines", "items", "body", "text", "diff")
-        small_used = 0
+        large_keys = (
+            "content",
+            "stdout",
+            "stderr",
+            "events",
+            "entries",
+            "hits",
+            "matches",
+            "lines",
+            "items",
+            "body",
+            "text",
+            "diff",
+            "output",
+            "findings",
+            "data",
+        )
+        small_used = 2
+        other_large: list[str] = []
         for k, v in val.items():
-            if k not in large_keys:
+            encoded = json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+            if k not in large_keys and len(encoded) <= max(160, char_budget // 4):
                 out[k] = v
-                small_used += len(json.dumps(v, ensure_ascii=False, separators=(",", ":"))) + len(k) + 4
-        rem = max(512, char_budget - small_used)
-        present_large = [k for k in large_keys if k in val]
-        per_key = max(384, rem // max(1, len(present_large)))
-        for k in present_large:
-            out[k] = _trim_value_for_budget(val[k], per_key)
+                small_used += len(encoded) + len(k) + 4
+            elif k not in large_keys:
+                other_large.append(k)
+        present_large = [k for k in large_keys if k in val] + other_large
+        if present_large:
+            rem = max(128, char_budget - small_used)
+            per_key = max(96, rem // max(1, len(present_large)))
+            for k in present_large:
+                out[k] = _trim_value_for_budget(val[k], per_key)
         return out
     return val
+
+
+def compact_json_payload(obj: Any, *, max_chars: int = 4000) -> str:
+    """Serialize any JSON-compatible value within <=max_chars while preserving 100% valid JSON."""
+    limit = max(128, int(max_chars))
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    if len(raw) <= limit:
+        return raw
+
+    budget = max(96, limit - 48)
+    for _ in range(5):
+        trimmed = _trim_value_for_budget(obj, budget)
+        if isinstance(trimmed, dict):
+            trimmed = dict(trimmed)
+            trimmed["_truncated"] = True
+        candidate = json.dumps(trimmed, ensure_ascii=False, separators=(",", ":"))
+        if len(candidate) <= limit:
+            return candidate
+        budget = max(64, int(budget * 0.6))
+
+    # Guaranteed valid-JSON envelope fallback if the root structure has too many tiny keys.
+    preview_budget = max(32, limit - 96)
+    fallback = {
+        "_truncated": True,
+        "original_chars": len(raw),
+        "preview": raw[:preview_budget],
+    }
+    return json.dumps(fallback, ensure_ascii=False, separators=(",", ":"))
+
+
+def truncate_text_or_json(text: str, *, max_chars: int = 4000) -> str:
+    """Bound text to <=max_chars using JSON-aware compaction when the text is valid JSON."""
+    raw = str(text or "")
+    limit = max(128, int(max_chars))
+    if len(raw) <= limit:
+        return raw
+
+    stripped = raw.strip()
+    if stripped and stripped[0] in ("{", "["):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, (dict, list)):
+                return compact_json_payload(parsed, max_chars=limit)
+        except Exception:
+            pass
+
+    marker = f"\n...[truncated {len(raw) - limit} chars]"
+    keep = max(32, limit - len(marker))
+    # Prefer cutting cleanly at a newline near the tail of the kept window.
+    window = raw[:keep]
+    last_nl = window.rfind("\n")
+    if last_nl > int(keep * 0.7):
+        window = window[:last_nl]
+    return window + marker
 
 
 def format_tool_results_bundle(
@@ -274,16 +356,20 @@ def format_tool_results_bundle(
     spill_dir: Path | str | None = None,
     spill_tag: str = "",
 ) -> str:
-    """Format tool results within <=max_bundle_chars (~22 KB) so Web Gemini Quill editor never chokes."""
+    """Format tool results within <=max_bundle_chars (~22 KB) with JSON-aware bounded compaction."""
+    hint_clean = strip_ansi_and_c0(hint.strip()) if hint else ""
+    if hint_clean:
+        assert_no_secrets(hint_clean, context="gemini-tool-results hint")
+
     blocks = [format_tool_result(r, compact=False) for r in results]
-    if hint:
-        blocks.append(hint.strip())
+    if hint_clean:
+        blocks.append(hint_clean)
     out = "\n\n".join(blocks)
 
     if max_bundle_chars > 0 and len(out) > max_bundle_chars:
         blocks = [format_tool_result(r, compact=True) for r in results]
-        if hint:
-            blocks.append(hint.strip())
+        if hint_clean:
+            blocks.append(hint_clean)
         out = "\n\n".join(blocks)
 
     if max_bundle_chars > 0 and len(out) > max_bundle_chars and results:
@@ -301,7 +387,7 @@ def format_tool_results_bundle(
             except Exception:
                 spill_rel = ""
 
-        hint_len = len(hint.strip()) + 64 if hint else 64
+        hint_len = len(hint_clean) + 64 if hint_clean else 64
         per_item = max(800, (max_bundle_chars - hint_len - 80 * len(results)) // max(1, len(results)))
         trimmed_results: list[dict[str, Any]] = []
         for r in results:
@@ -320,8 +406,8 @@ def format_tool_results_bundle(
             trimmed_results.append(r_copy)
 
         blocks = [format_tool_result(r, compact=True) for r in trimmed_results]
-        if hint:
-            blocks.append(hint.strip())
+        if hint_clean:
+            blocks.append(hint_clean)
         out = "\n\n".join(blocks)
 
     out = strip_ansi_and_c0(out)

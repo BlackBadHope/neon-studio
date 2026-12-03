@@ -1,6 +1,6 @@
-"""Hermetic tests for Neon Studio pluggable Gemini backend drivers (API, CLI, Web Ultra).
+"""Hermetic tests for Neon Studio pluggable 100% ToS-compliant Gemini backend drivers (API, CLI, HITL Bridge).
 
-Strictly zero live HTTP or Playwright calls to external Google endpoints.
+Strictly zero live external HTTP calls and zero browser automation.
 """
 from __future__ import annotations
 
@@ -21,21 +21,21 @@ from neon_studio.drivers import (
     BackendUnavailableError,
     DriverResult,
     GeminiCliDriver,
+    HitlWebBridgeDriver,
     KNOWN_GEMINI_MODELS,
     OfficialGeminiApiDriver,
-    PLAYWRIGHT_INSTALL_HINT,
     REASONING_THINKING_BUDGETS,
-    UltraWebDriver,
+    build_hitl_prompt_package,
     create_driver,
     detect_available_backends,
-    is_playwright_installed,
     parse_cli_output,
     resolve_backend,
     resolve_model_id,
     validate_cli_model_id,
 )
 from neon_studio.drivers import base as drivers_base
-from neon_studio.drivers import web_driver as drivers_web
+from neon_studio.policy import PathJailError, SecretLeakError
+from neon_studio.protocol import compact_json_payload, truncate_text_or_json
 
 
 # --------------------------------------------------------------------------- Helpers
@@ -123,27 +123,22 @@ def _write_fake_cli_script(tmp_path: Path, body: str) -> list[str]:
 
 
 def test_zero_external_deps_required_to_import_drivers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Importing neon_studio.drivers must not require google-genai or playwright."""
+    """Importing neon_studio.drivers must require zero third-party packages."""
     monkeypatch.setitem(sys.modules, "google", None)
     monkeypatch.setitem(sys.modules, "google.genai", None)
-    monkeypatch.setitem(sys.modules, "playwright", None)
     mod = importlib.import_module("neon_studio.drivers")
     importlib.reload(mod)
     assert hasattr(mod, "OfficialGeminiApiDriver")
     assert hasattr(mod, "GeminiCliDriver")
-    assert hasattr(mod, "UltraWebDriver")
+    assert hasattr(mod, "HitlWebBridgeDriver")
 
 
 def test_resolve_model_id_catalog_aliases_and_sanitization() -> None:
     expected_catalog = [
-        "gemini-4-neon",
-        "gemini-4-hydrogen",
-        "gemini-4-carbon",
-        "gemini-4-argon",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
         "gemini-2.5-pro",
         "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
         "gemini-flash-latest",
         "gemini-pro-latest",
     ]
@@ -152,8 +147,8 @@ def test_resolve_model_id_catalog_aliases_and_sanitization() -> None:
         assert resolve_model_id(model_id) == model_id
 
     # Friendly names, prefixes, case normalization, and custom passthrough
-    assert resolve_model_id("Gemini 4 Neon") == "gemini-4-neon"
-    assert resolve_model_id("  4_carbon  ") == "gemini-4-carbon"
+    assert resolve_model_id("pro") == "gemini-2.5-pro"
+    assert resolve_model_id("  2.5_flash  ") == "gemini-2.5-flash"
     assert resolve_model_id("models/gemini-2.5-flash") == "gemini-2.5-flash"
     assert resolve_model_id("auto") == "gemini-2.5-pro"
     assert resolve_model_id("") == "gemini-2.5-pro"
@@ -168,37 +163,34 @@ def test_resolve_model_id_catalog_aliases_and_sanitization() -> None:
 def test_detect_available_backends_and_resolve_backend_priority(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_secret = "UNITTEST-NEVER-LEAK-KEY-998877"
 
-    # 1. API key wins over CLI and Playwright
+    # 1. API key wins over CLI and HITL
     monkeypatch.setattr(drivers_base, "_safe_find_spec", lambda name: True)
     monkeypatch.setattr(drivers_base.shutil, "which", lambda cmd, path=None: "/usr/bin/gemini")
     env_with_key = {"GEMINI_API_KEY": fake_secret}
     detected = detect_available_backends(env=env_with_key)
     assert detected["api"]["available"] is True
     assert detected["api"]["api_key_env"] == "GEMINI_API_KEY"
+    assert detected["hitl"]["available"] is True
     assert fake_secret not in json.dumps(detected)
     assert resolve_backend("auto", env=env_with_key) == "api"
 
     # GOOGLE_API_KEY also counts
     assert resolve_backend("auto", env={"GOOGLE_API_KEY": fake_secret}) == "api"
 
-    # 2. No API key -> CLI wins over Playwright
+    # 2. No API key -> CLI wins over HITL
     assert resolve_backend("auto", env={}) == "cli"
 
-    # 3. No API key, no CLI -> Web wins if Playwright installed
+    # 3. No API key, no CLI -> HITL Copy-Paste Bridge is always ready
     monkeypatch.setattr(drivers_base.shutil, "which", lambda cmd, path=None: None)
-    assert resolve_backend("auto", env={}) == "web"
-
-    # 4. Nothing installed -> falls back to "api" with explicit setup hint
     monkeypatch.setattr(drivers_base, "_safe_find_spec", lambda name: False)
     detected_none = detect_available_backends(env={})
-    assert detected_none["recommended"] == "api"
+    assert detected_none["recommended"] == "hitl"
     assert "GEMINI_API_KEY" in detected_none["setup_hint"]
-    assert "neon-studio[web]" in detected_none["setup_hint"]
-    assert resolve_backend("auto", env={}) == "api"
+    assert resolve_backend("auto", env={}) == "hitl"
 
     # Explicit overrides & invalid backend rejection
     assert resolve_backend("cli", env={}) == "cli"
-    assert resolve_backend("web", env={}) == "web"
+    assert resolve_backend("hitl", env={}) == "hitl"
     assert resolve_backend("api", env={}) == "api"
     with pytest.raises(ValueError):
         resolve_backend("nonexistent-backend", env={})
@@ -207,7 +199,7 @@ def test_detect_available_backends_and_resolve_backend_priority(monkeypatch: pyt
 def test_driver_result_to_dict_worker_compatibility() -> None:
     res = DriverResult(
         response_text="ok",
-        chat_url="https://gemini.google.com/app/abc12345",
+        chat_url="",
         end_signal="done",
         backend="api",
         model_id="gemini-2.5-pro",
@@ -221,7 +213,7 @@ def test_driver_result_to_dict_worker_compatibility() -> None:
     )
     d = res.to_dict()
     assert d["response_text"] == "ok"
-    assert d["chat_url"] == "https://gemini.google.com/app/abc12345"
+    assert d["chat_url"] == ""
     assert d["end_signal"] == "done"
     assert d["backend"] == "api"
     assert d["model_id"] == "gemini-2.5-pro"
@@ -262,7 +254,7 @@ def test_api_driver_rest_header_multiturn_attachments_and_usage(
         driver.send(
             {},
             "Second question",
-            model="Gemini 4 Neon",
+            model="gemini-2.5-pro",
             reasoning="medium",
             attachments=[str(txt_file), str(bin_file)],
             history=history,
@@ -271,7 +263,7 @@ def test_api_driver_rest_header_multiturn_attachments_and_usage(
 
     assert res.response_text == "Hello from local loopback Gemini!"
     assert res.backend == "api"
-    assert res.model_id == "gemini-4-neon"
+    assert res.model_id == "gemini-2.5-pro"
     assert res.end_signal == "done"
     assert res.usage_source == "api_exact"
     assert res.input_tokens == 120
@@ -283,7 +275,7 @@ def test_api_driver_rest_header_multiturn_attachments_and_usage(
     # Verify HTTP request security & structure
     assert len(loopback_server.requests) == 1
     req = loopback_server.requests[0]
-    assert req["path"] == "/v1beta/models/gemini-4-neon:generateContent"
+    assert req["path"] == "/v1beta/models/gemini-2.5-pro:generateContent"
     assert test_key not in req["path"]
     assert "key=" not in req["path"]
     assert req["headers"]["x-goog-api-key"] == test_key
@@ -521,59 +513,144 @@ sys.exit(2)
         asyncio.run(driver_missing.send({}, "hi", model="gemini-2.5-flash"))
 
 
-# --------------------------------------------------------------------------- 4. UltraWebDriver Tests
+# --------------------------------------------------------------------------- 4. API Structured JSON, Context Cache, HITL Bridge & JSON Truncation Tests
 
 
-def test_web_driver_missing_playwright_error_and_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Missing playwright raises explicit BackendUnavailableError with pip install hint
-    monkeypatch.setattr(drivers_web, "_safe_find_spec", lambda name: False)
-    assert is_playwright_installed() is False
-
-    async def _fake_web_send(
-        session: dict[str, Any],
-        prompt: str,
-        model: str,
-        reasoning: str,
-        web_tool: str,
-        attachments: list[str] | None = None,
-    ) -> dict[str, Any]:
-        return {
-            "response_text": f"web:{model}:{prompt}",
-            "chat_url": "https://gemini.google.com/app/testchat99",
-            "end_signal": "idle-stable",
-        }
-
-    driver = UltraWebDriver(web_send_fn=_fake_web_send)
-    hc = driver.health_check()
-    assert hc["available"] is False
-    assert hc["playwright_installed"] is False
-    assert PLAYWRIGHT_INSTALL_HINT in hc["setup_hint"]
-
-    with pytest.raises(BackendUnavailableError, match=r"pip install 'neon-studio\[web\]'"):
-        asyncio.run(driver.send({}, "hello web", model="gemini-4-neon"))
-
-    # When playwright is installed, adapter wraps web_send_fn cleanly
-    monkeypatch.setattr(drivers_web, "_safe_find_spec", lambda name: True)
-    assert is_playwright_installed() is True
-    assert driver.health_check()["available"] is True
+def test_api_driver_structured_json_schema_and_cached_content(
+    loopback_server: _LoopbackGeminiServer,
+) -> None:
+    schema = {
+        "type": "OBJECT",
+        "properties": {"verdict": {"type": "STRING"}, "score": {"type": "INTEGER"}},
+        "required": ["verdict"],
+    }
+    driver = OfficialGeminiApiDriver(
+        api_key="test-key-structured",
+        base_url=loopback_server.base_url,
+        prefer_sdk=False,
+        cached_content="cachedContents/repo-ctx-01",
+    )
+    assert driver.health_check()["cached_content"] == "cachedContents/repo-ctx-01"
 
     res = asyncio.run(
         driver.send(
-            {"chat_url": ""},
-            "hello web",
-            model="gemini-4-neon",
-            reasoning="high",
-            web_tool="none",
+            {},
+            "Return JSON verdict",
+            model="gemini-2.5-flash",
+            reasoning="low",
+            response_mime_type="application/json",
+            response_schema=schema,
         )
     )
-    assert res.backend == "web"
-    assert res.response_text == "web:gemini-4-neon:hello web"
-    assert res.chat_url == "https://gemini.google.com/app/testchat99"
-    assert res.end_signal == "idle-stable"
-    assert res.model_id == "gemini-4-neon"
+    assert res.backend == "api"
+    assert res.model_id == "gemini-2.5-flash"
+    req_body = loopback_server.requests[-1]["body"]
+    assert req_body["cachedContent"] == "cachedContents/repo-ctx-01"
+    assert req_body["generationConfig"]["responseMimeType"] == "application/json"
+    assert req_body["generationConfig"]["responseSchema"] == schema
+
+    # Reject unsafe cachedContent traversal handles
+    with pytest.raises(ValueError):
+        OfficialGeminiApiDriver(api_key="test", cached_content="../etc/passwd")
+
+
+def test_hitl_driver_cas_pinned_package_submit_cancel_and_guards(tmp_path: Path) -> None:
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    target = ws / "app.py"
+    target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    # Path jail rejects escaping workspace
+    with pytest.raises(PathJailError):
+        build_hitl_prompt_package("Inspect", workspace_root=ws, context_files=["../secret.txt"])
+
+    # Secret scrubber rejects leaked key in prompt
+    with pytest.raises(SecretLeakError):
+        build_hitl_prompt_package("api_key = AIzaSyDummySecretValue0123456789abcdefg")
+
+    events: list[dict[str, Any]] = []
+    driver = HitlWebBridgeDriver(workspace_root=ws, on_event=events.append, timeout_s=5.0)
+    assert driver.health_check()["available"] is True
+
+    async def _run_submit_flow() -> DriverResult:
+        send_task = asyncio.create_task(
+            driver.send(
+                {"session_id": "sess-hitl-1"},
+                "Review app.py",
+                model="gemini-2.5-pro",
+                context_files=["app.py"],
+                turn_id="hitl-turn-01",
+            )
+        )
+        # Wait until hitl_prompt_ready is emitted
+        for _ in range(50):
+            if driver.list_pending():
+                break
+            await asyncio.sleep(0.01)
+        pending = driver.list_pending()
+        assert len(pending) == 1
+        assert pending[0]["turn_id"] == "hitl-turn-01"
+        assert pending[0]["pinned_files"][0]["path"] == "app.py"
+        assert len(pending[0]["pinned_files"][0]["expected_sha256"]) == 64
+
+        sub = driver.submit_response("hitl-turn-01", "Looks solid — all checks passed.")
+        assert sub["ok"] is True
+        return await send_task
+
+    res = asyncio.run(_run_submit_flow())
+    assert res.backend == "hitl"
+    assert res.response_text == "Looks solid — all checks passed."
+    assert res.model_id == "gemini-2.5-pro"
+    assert any(e.get("type") == "hitl_prompt_ready" for e in events)
+    assert driver.list_pending() == []
+
+    # Cancel flow
+    async def _run_cancel_flow() -> None:
+        send_task = asyncio.create_task(
+            driver.send({"session_id": "sess-hitl-2"}, "Cancel me", turn_id="hitl-cancel-01")
+        )
+        for _ in range(50):
+            if driver.list_pending():
+                break
+            await asyncio.sleep(0.01)
+        cancel_res = driver.cancel_turn("hitl-cancel-01", reason="User abort")
+        assert cancel_res["cancelled"] is True
+        with pytest.raises(asyncio.CancelledError):
+            await send_task
+
+    asyncio.run(_run_cancel_flow())
+
+
+def test_json_aware_bounded_truncation_preserves_valid_json() -> None:
+    big_obj = {
+        "status": "ok",
+        "count": 50,
+        "stdout": "line-data " * 1200,
+        "items": [{"id": i, "msg": "payload-" * 30} for i in range(40)],
+    }
+    raw_json = json.dumps(big_obj)
+    assert len(raw_json) > 4000
+
+    compacted = compact_json_payload(big_obj, max_chars=1200)
+    assert len(compacted) <= 1200
+    parsed = json.loads(compacted)
+    assert isinstance(parsed, dict)
+    assert parsed.get("_truncated") is True
+
+    bounded_from_text = truncate_text_or_json(raw_json, max_chars=1200)
+    assert len(bounded_from_text) <= 1200
+    parsed2 = json.loads(bounded_from_text)
+    assert isinstance(parsed2, dict)
+    assert parsed2.get("_truncated") is True
+
+    # Non-JSON plain text still truncates cleanly with marker
+    plain = "\n".join(f"log line {i}" for i in range(300))
+    bounded_plain = truncate_text_or_json(plain, max_chars=400)
+    assert len(bounded_plain) <= 400
+    assert "[truncated" in bounded_plain
 
 
 def test_create_driver_factory() -> None:
     assert isinstance(create_driver("api", api_key="test"), OfficialGeminiApiDriver)
     assert isinstance(create_driver("cli"), GeminiCliDriver)
-    assert isinstance(create_driver("web"), UltraWebDriver)
+    assert isinstance(create_driver("hitl"), HitlWebBridgeDriver)

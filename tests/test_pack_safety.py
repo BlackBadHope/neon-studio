@@ -11,7 +11,6 @@ from neon_studio.ledger import P0AuditLedger
 from neon_studio.pack import (
     DEFAULT_HOOK_COMMAND,
     KILL,
-    LOCKDOWN,
     OPEN,
     POSTURE_SEVERITY,
     READ_ONLY,
