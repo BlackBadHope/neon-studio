@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neon-studio"
-version = "0.4.0"
+version = "0.5.0"
 description = "100% Google ToS-compliant local-first Gemini Harness Pack: Official Gemini API, Official Gemini CLI, and Human-in-the-Loop Copy-Paste Bridge, with built-in Killswitch, Token Forensics, Evidence Gate, Swarm Consensus, Uroboros T0 Audit, and P0 audit ledger."
 readme = "README.md"
 license = { text = "MIT" }

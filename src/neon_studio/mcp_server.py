@@ -20,7 +20,7 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 _TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "neon_backends_status",
-        "description": "Detect locally available Gemini API, CLI, and optional Web backends without exposing secrets.",
+        "description": "Detect locally available Official Gemini API, Official CLI, and HITL Copy-Paste Bridge backends without exposing secrets.",
         "inputSchema": {
             "type": "object",
             "properties": {},

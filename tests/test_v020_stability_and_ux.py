@@ -35,7 +35,7 @@ TINY_PNG_B64 = (
 
 
 def test_version_is_040() -> None:
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.5.0"
 
 
 def test_ansi_strip_and_secret_scrubber_json_escaped_markdown() -> None:
